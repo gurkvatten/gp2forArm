@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <SDL.h>
 
 namespace gp2 {
@@ -29,17 +30,24 @@ struct MouseCallback {
 
 class InputSystem {
 public:
+    InputSystem();
+    ~InputSystem();
+
     // Polls SDL2 events; returns false if user requested quit.
     bool poll_sdl_events(uint16_t screen_w, uint16_t screen_h);
 
+    // PC Gameport (port 0x0201) mapped from SDL2 GameController / wheel
+    void gameport_trigger();
+    uint8_t gameport_read();
+
     // Keyboard port 0x60 / 0x64
-    bool has_scancode() const { return !scancode_queue_.empty(); }
+    bool has_scancode() const;
     uint8_t peek_scancode() const;
     uint8_t pop_scancode();
-    uint8_t last_scancode() const { return last_scancode_; }
+    uint8_t last_scancode() const;
 
     // BIOS INT 16h key buffer
-    bool has_bios_key() const { return !bios_key_queue_.empty(); }
+    bool has_bios_key() const;
     uint16_t peek_bios_key() const;
     uint16_t pop_bios_key();
 
@@ -47,19 +55,20 @@ public:
     void set_mouse_bounds(int min_x, int max_x, int min_y, int max_y);
     void set_mouse_pos(int x, int y);
     void set_mouse_callback(uint16_t mask, uint16_t sel, uint32_t off);
-    const MouseCallback& mouse_callback() const { return mouse_cb_; }
-    bool has_mouse_event() const { return !mouse_event_queue_.empty(); }
+    MouseCallback mouse_callback() const;
+    bool has_mouse_event() const;
     MouseEvent pop_mouse_event();
 
-    int mouse_x() const { return mouse_x_; }
-    int mouse_y() const { return mouse_y_; }
-    uint16_t mouse_buttons() const { return mouse_buttons_; }
+    int mouse_x() const;
+    int mouse_y() const;
+    uint16_t mouse_buttons() const;
     void consume_mickeys(int16_t& dx, int16_t& dy);
 
 private:
     static uint8_t sdl_to_xt_scancode(SDL_Scancode sc);
     static uint8_t sdl_to_ascii(SDL_Keycode sym);
 
+    mutable std::mutex mtx_;
     std::deque<uint8_t> scancode_queue_;
     std::deque<uint16_t> bios_key_queue_; // (scancode << 8) | ascii
     std::deque<MouseEvent> mouse_event_queue_;
@@ -77,6 +86,11 @@ private:
     int total_mickey_x_ = 0;
     int total_mickey_y_ = 0;
     uint16_t mouse_buttons_ = 0;
+
+    // SDL2 GameController -> PC Gameport 0x201 state
+    SDL_GameController* controller_ = nullptr;
+    uint32_t gp_axis_countdown_[4]{0, 0, 0, 0};
+    uint8_t gp_buttons_ = 0; // Active-high internal; inverted to active-low on port 0x201
 };
 
 } // namespace gp2

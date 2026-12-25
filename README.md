@@ -37,12 +37,16 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Mouse HLE (`INT 33h AX=000Ch` protected-mode far callback + relative capture with `Cmd+G`/`F12`), keyboard HLE (`INT 15h AH=4Fh` bitmask + `INT 16h`), and PC gameport (`0x0201`) idle state
 - [x] Verified end-to-end playable menus and 3D driving on track on Apple Silicon
 
-### Milestone 4 — Performance, Graphics Fixes, Audio & x86GP2 Features 🚧 *(Next)*
-- [ ] Performance tuning (CPU slice/timing optimization, frame pacing, `-O3` Release profiling to eliminate slowdowns)
-- [ ] Fix 3D race rendering/graphics glitches (VGA/SVGA timing, planar/banked edge cases)
-- [ ] Audio subsystem (Sound Blaster / HMI `hmidrv.386` HLE via SDL2 audio)
-- [ ] Native macOS GameController / steering wheel & pedal support
-- [ ] Engine hooks for higher frame rates, widescreen resolutions, and mod support
+### Milestone 4 — Multithreaded Performance, Sound Blaster Audio & Controllers ✅
+- [x] Dedicated CPU/Audio/PIT thread + double-buffered macOS main SDL2/Metal render thread (~148 MIPS in Release `-O3`)
+- [x] Accurate 8253/8254 PIT Channel 0 (`0x40`/`0x43`) timer pacing
+- [x] Phase-locked Sound Blaster Pro/16 DSP (`0x220–0x22F`) + 8-bit DMA Channel 1 + IRQ 7 (`INT 0x0F`) wired to SDL2 stereo audio (lag-free engine & race SFX)
+- [x] Native macOS GameController support via SDL2 mapped to PC Gameport (`0x0201`) with hotplug
+
+### Milestone 5 — x86GP2 Modernization & Polish 🚧 *(Next)*
+- [ ] Fullscreen toggle (`Cmd+F` / `F11`), integer/aspect scaling, and fixing any remaining 3D VGA/SVGA graphics glitches
+- [ ] Configuration file (`gp2forArm.cfg`) for GP2 path, video scaling, audio, and controller mappings
+- [ ] Engine hooks for unlocked frame rates (60 FPS), widescreen aspect ratio, and community mod compatibility
 
 ---
 

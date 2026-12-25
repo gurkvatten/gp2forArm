@@ -154,12 +154,11 @@ void VideoSystem::ensure_window_and_texture() {
             headless_ = true;
             return;
         }
-        renderer_ = SDL_CreateRenderer(
-            window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
         if (!renderer_) {
             renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
         }
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
         SDL_ShowCursor(SDL_DISABLE);
     }
 
@@ -174,19 +173,53 @@ void VideoSystem::ensure_window_and_texture() {
     }
 }
 
-void VideoSystem::present() {
+void VideoSystem::publish_frame() {
     flush_active_bank();
-    if (headless_) return;
-    ensure_window_and_texture();
-    if (!texture_ || !renderer_) return;
-
     const size_t num_pixels = static_cast<size_t>(width_) * height_;
-    argb_buf_.resize(num_pixels);
-    for (size_t i = 0; i < num_pixels; ++i) {
-        argb_buf_[i] = pal_argb_[vram_[i]];
+    std::lock_guard<std::mutex> lock(frame_mtx_);
+    front_vram_.resize(num_pixels);
+    std::memcpy(front_vram_.data(), vram_.data(), num_pixels);
+    front_pal_ = pal_argb_;
+    front_w_ = width_;
+    front_h_ = height_;
+    front_dirty_ = true;
+}
+
+void VideoSystem::present() {
+    if (headless_) return;
+
+    uint16_t w = 640, h = 480;
+    {
+        std::lock_guard<std::mutex> lock(frame_mtx_);
+        if (!front_dirty_) return;
+        w = front_w_;
+        h = front_h_;
+        const size_t num_pixels = static_cast<size_t>(w) * h;
+        argb_buf_.resize(num_pixels);
+        const uint8_t* src = front_vram_.data();
+        const uint32_t* pal = front_pal_.data();
+        uint32_t* dst = argb_buf_.data();
+        for (size_t i = 0; i < num_pixels; ++i) {
+            dst[i] = pal[src[i]];
+        }
+        front_dirty_ = false;
     }
 
-    SDL_UpdateTexture(texture_, nullptr, argb_buf_.data(), static_cast<int>(width_ * 4));
+    // Ensure SDL window/texture matches snapshot dimensions
+    if (!window_) {
+        ensure_window_and_texture();
+    }
+    if (renderer_ && (!texture_ || tex_w_ != w || tex_h_ != h)) {
+        if (texture_) SDL_DestroyTexture(texture_);
+        texture_ = SDL_CreateTexture(
+            renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+        tex_w_ = w;
+        tex_h_ = h;
+        SDL_RenderSetLogicalSize(renderer_, w, h);
+    }
+    if (!texture_ || !renderer_) return;
+
+    SDL_UpdateTexture(texture_, nullptr, argb_buf_.data(), static_cast<int>(w * 4));
     SDL_RenderClear(renderer_);
     SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
     SDL_RenderPresent(renderer_);

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 #include <SDL.h>
 #include <unicorn/unicorn.h>
@@ -35,8 +36,11 @@ public:
     uint8_t dac_read_data();
     void set_palette_entry_6bit(uint8_t idx, uint8_t r6, uint8_t g6, uint8_t b6);
 
-    // Flush active 0xA0000 bank into backing VRAM and present to SDL2 window
+    // Flush active 0xA0000 bank into backing VRAM (called on CPU thread)
     void flush_active_bank();
+    // Publish a thread-safe snapshot of VRAM + palette for the main SDL2 render thread
+    void publish_frame();
+    // Present the latest published snapshot to the SDL2 window (called on macOS main thread)
     void present();
 
     // Save current framebuffer as a PPM image (useful for headless testing/debugging)
@@ -61,6 +65,14 @@ private:
 
     std::vector<uint8_t> vram_;
     std::vector<uint32_t> argb_buf_;
+
+    // Double-buffered snapshot shared with main SDL2 render thread
+    mutable std::mutex frame_mtx_;
+    std::vector<uint8_t> front_vram_;
+    std::array<uint32_t, 256> front_pal_{};
+    uint16_t front_w_ = 640;
+    uint16_t front_h_ = 480;
+    bool front_dirty_ = false;
 
     // 256-entry 6-bit RGB palette + precomputed ARGB8888 LUT
     std::array<uint8_t, 256 * 3> pal6_{};

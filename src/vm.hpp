@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio.hpp"
 #include "dos_hle.hpp"
 #include "dpmi_hle.hpp"
 #include "input.hpp"
@@ -76,6 +77,7 @@ private:
     uc_engine* uc_ = nullptr;
     std::unique_ptr<VideoSystem> video_;
     std::unique_ptr<InputSystem> input_;
+    std::unique_ptr<AudioSystem> audio_;
     std::unique_ptr<DpmiHle> dpmi_;
     std::unique_ptr<DosHle> dos_;
 
@@ -84,6 +86,13 @@ private:
     uint64_t interrupt_count_ = 0;
     uint32_t vga_retrace_toggle_ = 0;
     bool stopped_unhandled_ = false;
+
+    // 8253/8254 PIT Channel 0 timer state
+    uint16_t pit_divisor_ = 65535; // Default ~18.2 Hz
+    uint8_t pit_write_lo_ = 0;
+    bool pit_expect_hi_ = false;
+    uint16_t pit_latch_ = 0;
+    bool pit_read_hi_ = false;
 };
 
 } // namespace gp2

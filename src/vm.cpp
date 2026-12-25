@@ -2,11 +2,13 @@
 #include "hle_common.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace gp2 {
@@ -28,6 +30,7 @@ Gp2Vm::Gp2Vm(VmConfig config) : config_(std::move(config)) {
 Gp2Vm::~Gp2Vm() {
     dos_.reset();
     dpmi_.reset();
+    audio_.reset();
     input_.reset();
     video_.reset();
     if (uc_) {
@@ -67,6 +70,7 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
 
     video_ = std::make_unique<VideoSystem>(uc_, config_.headless);
     input_ = std::make_unique<InputSystem>();
+    audio_ = std::make_unique<AudioSystem>(uc_, config_.headless);
     dpmi_ = std::make_unique<DpmiHle>(uc_, kGdtAddr, kConvHeapBase, kConvHeapEnd,
                                       kExtHeapBase, kExtHeapEnd);
     dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_, config_.game_dir, kSelPsp);
@@ -190,7 +194,7 @@ void Gp2Vm::inject_irq(uint8_t intno) {
 }
 
 void Gp2Vm::dispatch_mouse_callback(const MouseEvent& ev) {
-    const MouseCallback& cb = input_->mouse_callback();
+    const MouseCallback cb = input_->mouse_callback();
     if (cb.offset == 0 || (ev.condition_mask & cb.mask) == 0) {
         return;
     }
@@ -246,89 +250,122 @@ void Gp2Vm::run() {
                 entry_eip_, initial_esp_,
                 config_.headless ? "headless" : "SDL2 interactive");
 
-    constexpr uint64_t kSliceInsns = 200000;
+    constexpr uint64_t kSliceInsns = 250000;
     uint64_t executed = 0;
     uc_err err = UC_ERR_OK;
 
     using clock = std::chrono::steady_clock;
-    auto last_frame = clock::now();
-    auto last_timer = clock::now();
-    auto next_mouse_btn_time = clock::now();
-
-    bool running = true;
+    std::atomic<bool> running{true};
     stopped_unhandled_ = false;
-    while (running && !stopped_unhandled_ && !(dos_ && dos_->exited())) {
-        if (config_.max_instructions > 0 && executed >= config_.max_instructions) {
-            break;
-        }
-        const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
-        uint64_t batch = kSliceInsns;
-        if (config_.max_instructions > 0) {
-            batch = std::min(batch, config_.max_instructions - executed);
-        }
-        err = uc_emu_start(uc_, eip, 0, 0, batch);
-        executed += batch;
-        if (err != UC_ERR_OK || stopped_unhandled_ || (dos_ && dos_->exited())) {
-            break;
-        }
 
-        // Deliver queued keyboard scancodes to GP2's real-mode INT 15h AH=4Fh keyboard
-        // intercept bitmask (Obj 2, installed via DPMI 0201h on vector 0x15).
-        if (input_->has_scancode()) {
-            const RmVector rm15 = dpmi_->get_rm_vector(0x15);
-            if (rm15.segment != 0) {
-                const uint32_t kbd_base = static_cast<uint32_t>(rm15.segment) << 4;
-                while (input_->has_scancode()) {
-                    const uint8_t code = input_->pop_scancode();
-                    const bool released = (code & 0x80u) != 0;
-                    const uint8_t sc = code & 0x7Fu;
-                    const uint32_t byte_addr = kbd_base + (sc >> 3);
-                    uint8_t mask = mem_read8(uc_, byte_addr);
-                    if (released) {
-                        mask &= static_cast<uint8_t>(~(1u << (sc & 7u)));
-                    } else {
-                        mask |= static_cast<uint8_t>(1u << (sc & 7u));
-                        // Latch key press for GP2's menu/dialog key reader
-                        if (mem_read8(uc_, kbd_base + 0x11) == 0xFF) {
-                            mem_write8(uc_, kbd_base + 0x12, 0xFF);
-                            mem_write8(uc_, kbd_base + 0x14, sc);
+    auto cpu_loop = [&]() {
+        auto last_publish = clock::now();
+        auto last_timer = clock::now();
+        auto next_mouse_btn_time = clock::now();
+
+        while (running.load(std::memory_order_relaxed) &&
+               !stopped_unhandled_ && !(dos_ && dos_->exited())) {
+            if (config_.max_instructions > 0 && executed >= config_.max_instructions) {
+                break;
+            }
+            const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
+            uint64_t batch = kSliceInsns;
+            if (config_.max_instructions > 0) {
+                batch = std::min(batch, config_.max_instructions - executed);
+            }
+            err = uc_emu_start(uc_, eip, 0, 0, batch);
+            executed += batch;
+            if (err != UC_ERR_OK || stopped_unhandled_ || (dos_ && dos_->exited())) {
+                break;
+            }
+
+            // Deliver queued keyboard scancodes to GP2's real-mode INT 15h AH=4Fh bitmask
+            if (input_->has_scancode()) {
+                const RmVector rm15 = dpmi_->get_rm_vector(0x15);
+                if (rm15.segment != 0) {
+                    const uint32_t kbd_base = static_cast<uint32_t>(rm15.segment) << 4;
+                    while (input_->has_scancode()) {
+                        const uint8_t code = input_->pop_scancode();
+                        const bool released = (code & 0x80u) != 0;
+                        const uint8_t sc = code & 0x7Fu;
+                        const uint32_t byte_addr = kbd_base + (sc >> 3);
+                        uint8_t mask = mem_read8(uc_, byte_addr);
+                        if (released) {
+                            mask &= static_cast<uint8_t>(~(1u << (sc & 7u)));
+                        } else {
+                            mask |= static_cast<uint8_t>(1u << (sc & 7u));
+                            if (mem_read8(uc_, kbd_base + 0x11) == 0xFF) {
+                                mem_write8(uc_, kbd_base + 0x12, 0xFF);
+                                mem_write8(uc_, kbd_base + 0x14, sc);
+                            }
                         }
+                        mem_write8(uc_, byte_addr, mask);
                     }
-                    mem_write8(uc_, byte_addr, mask);
+                } else {
+                    inject_irq(0x09);
                 }
-            } else {
-                inject_irq(0x09);
             }
-        }
 
-        if (config_.headless) {
-            // Deterministic fast timer ticks in headless mode
-            inject_irq(0x08);
-        } else {
-            const auto now = clock::now();
-            // Dispatch mouse events: space button changes by >= 50 ms so GP2 always
-            // sees button-down across multiple INT 08h ticks before button-up arrives.
-            if (input_->has_mouse_event() && now >= next_mouse_btn_time) {
-                MouseEvent ev = input_->pop_mouse_event();
-                dispatch_mouse_callback(ev);
-                if ((ev.condition_mask & 0x007Eu) != 0) {
-                    next_mouse_btn_time = now + std::chrono::milliseconds(50);
+            if (config_.headless) {
+                if (audio_ && audio_->tick()) {
+                    inject_irq(0x0F);
                 }
-            }
-            // Fire PIT timer IRQ (~60 Hz for smooth menu responsiveness)
-            if (now - last_timer >= std::chrono::milliseconds(16)) {
-                last_timer = now;
                 inject_irq(0x08);
-            }
-            // Present frame & poll SDL2 events at ~60 Hz
-            if (now - last_frame >= std::chrono::milliseconds(16)) {
-                last_frame = now;
-                if (!input_->poll_sdl_events(video_->width(), video_->height())) {
-                    running = false;
+            } else {
+                const auto now = clock::now();
+
+                // Stream audio & fire Sound Blaster IRQ 7 (INT 0x0F)
+                if (audio_ && audio_->tick()) {
+                    inject_irq(0x0F);
                 }
-                video_->present();
+
+                // Dispatch mouse callbacks with >= 50 ms button spacing
+                if (input_->has_mouse_event() && now >= next_mouse_btn_time) {
+                    MouseEvent ev = input_->pop_mouse_event();
+                    dispatch_mouse_callback(ev);
+                    if ((ev.condition_mask & 0x007Eu) != 0) {
+                        next_mouse_btn_time = now + std::chrono::milliseconds(50);
+                    }
+                }
+
+                // Fire PIT Channel 0 timer IRQ at exact programmed frequency
+                const uint32_t div = (pit_divisor_ == 0) ? 65536u : static_cast<uint32_t>(pit_divisor_);
+                const auto pit_period = std::chrono::microseconds(
+                    std::clamp<int64_t>((static_cast<int64_t>(div) * 1000000LL) / 1193182LL,
+                                        5000, 55000));
+                if (now - last_timer >= pit_period) {
+                    last_timer += pit_period;
+                    if (now - last_timer > std::chrono::milliseconds(100)) {
+                        last_timer = now;
+                    }
+                    inject_irq(0x08);
+                }
+
+                // Publish thread-safe framebuffer snapshot at ~60 Hz
+                if (now - last_publish >= std::chrono::milliseconds(16)) {
+                    last_publish = now;
+                    video_->publish_frame();
+                }
             }
         }
+        running.store(false, std::memory_order_relaxed);
+    };
+
+    if (config_.headless) {
+        cpu_loop();
+    } else {
+        // Run x86-32 CPU + Audio + PIT on a dedicated thread so macOS Metal presentation
+        // and Cocoa event polling on the main thread NEVER stall emulation or audio!
+        std::thread cpu_thread(cpu_loop);
+        while (running.load(std::memory_order_relaxed)) {
+            if (!input_->poll_sdl_events(video_->width(), video_->height())) {
+                running.store(false, std::memory_order_relaxed);
+                break;
+            }
+            video_->present();
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        cpu_thread.join();
     }
 
     if (!config_.dump_frame_path.empty()) {
@@ -401,13 +438,22 @@ void Gp2Vm::on_interrupt(uc_engine* uc, uint32_t intno, void* user_data) {
 
 uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data) {
     auto* vm = static_cast<Gp2Vm*>(user_data);
+    uint32_t sb_val = 0;
+    if (vm->audio_ && vm->audio_->handle_port_in(port, sb_val)) {
+        return sb_val;
+    }
     switch (port) {
+        case 0x0040: { // PIT Channel 0 counter read
+            uint32_t val = vm->pit_read_hi_ ? ((vm->pit_latch_ >> 8) & 0xFF) : (vm->pit_latch_ & 0xFF);
+            vm->pit_read_hi_ = !vm->pit_read_hi_;
+            return val;
+        }
         case 0x0060: // Keyboard controller data port
             return vm->input_->pop_scancode();
         case 0x0064: // Keyboard controller status port (bit 0 = output buffer full)
             return vm->input_->has_scancode() ? 0x01u : 0x00u;
-        case 0x0201: // PC Gameport / Joystick (bits 4-7 are active-low buttons: 0xF0 = released)
-            return 0xF0u;
+        case 0x0201: // PC Gameport / Joystick (mapped from SDL2 GameController)
+            return vm->input_->gameport_read();
         case 0x03C9: // VGA DAC data read
             return vm->video_->dac_read_data();
         case 0x03DA: // VGA Input Status Register 1 (retrace + display enable)
@@ -425,7 +471,43 @@ uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_da
 
 void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, void* user_data) {
     auto* vm = static_cast<Gp2Vm*>(user_data);
+    if (vm->audio_ && vm->audio_->handle_port_out(port, value)) {
+        return;
+    }
     switch (port) {
+        case 0x0040: { // PIT Channel 0 reload divisor (lo then hi)
+            const uint8_t b = static_cast<uint8_t>(value & 0xFF);
+            if (!vm->pit_expect_hi_) {
+                vm->pit_write_lo_ = b;
+                vm->pit_expect_hi_ = true;
+            } else {
+                vm->pit_divisor_ = static_cast<uint16_t>(vm->pit_write_lo_) |
+                                   (static_cast<uint16_t>(b) << 8);
+                vm->pit_expect_hi_ = false;
+            }
+            return;
+        }
+        case 0x0043: { // PIT Mode/Command register
+            const uint8_t cmd = static_cast<uint8_t>(value & 0xFF);
+            if ((cmd & 0xC0) == 0x00) { // Channel 0
+                if ((cmd & 0x30) == 0x00) {
+                    // Latch current counter value derived from monotonic clock
+                    auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+                    uint32_t div = (vm->pit_divisor_ == 0) ? 65536u : vm->pit_divisor_;
+                    uint32_t ticks = static_cast<uint32_t>((us * 1193182LL / 1000000LL) % div);
+                    vm->pit_latch_ = static_cast<uint16_t>((div - ticks) & 0xFFFF);
+                    vm->pit_read_hi_ = false;
+                } else {
+                    vm->pit_expect_hi_ = false;
+                }
+            }
+            return;
+        }
+        case 0x0201: // PC Gameport trigger
+            vm->input_->gameport_trigger();
+            return;
         case 0x03C7: // VGA DAC read index
             vm->video_->dac_set_read_index(static_cast<uint8_t>(value & 0xFF));
             return;

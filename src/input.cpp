@@ -1,8 +1,81 @@
 #include "input.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace gp2 {
+
+InputSystem::InputSystem() {
+    if (SDL_WasInit(SDL_INIT_VIDEO) != 0) {
+        SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+            if (SDL_IsGameController(i)) {
+                controller_ = SDL_GameControllerOpen(i);
+                if (controller_) {
+                    std::printf("[INPUT] Opened GameController: %s\n",
+                                SDL_GameControllerName(controller_));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+InputSystem::~InputSystem() {
+    if (controller_) {
+        SDL_GameControllerClose(controller_);
+        controller_ = nullptr;
+    }
+}
+
+void InputSystem::gameport_trigger() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!controller_) {
+        gp_axis_countdown_[0] = gp_axis_countdown_[1] = 0;
+        gp_axis_countdown_[2] = gp_axis_countdown_[3] = 0;
+        return;
+    }
+    // Map Left Stick X (-32768..32767) -> Axis 0 (steering)
+    int lx = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX);
+    // Map Triggers (RT - LT) or Left Stick Y -> Axis 1 (throttle/brake)
+    int rt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    int lt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+    int ly = (rt > 2000 || lt > 2000) ? (lt - rt)
+                                      : SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTY);
+
+    auto axis_to_ticks = [](int v) -> uint32_t {
+        int norm = std::clamp((v + 32768) * 255 / 65535, 0, 255);
+        return static_cast<uint32_t>(20 + norm * 3);
+    };
+    gp_axis_countdown_[0] = axis_to_ticks(lx);
+    gp_axis_countdown_[1] = axis_to_ticks(ly);
+    gp_axis_countdown_[2] = 0;
+    gp_axis_countdown_[3] = 0;
+}
+
+uint8_t InputSystem::gameport_read() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!controller_) {
+        return 0xF0u; // All 4 buttons released (active-low), no axes active
+    }
+    uint8_t btn = 0;
+    if (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_A) ||
+        SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) btn |= 0x01;
+    if (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_B) ||
+        SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) btn |= 0x02;
+    if (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_X)) btn |= 0x04;
+    if (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_Y)) btn |= 0x08;
+    gp_buttons_ = btn;
+
+    uint8_t axis_bits = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (gp_axis_countdown_[i] > 0) {
+            axis_bits |= static_cast<uint8_t>(1u << i);
+            gp_axis_countdown_[i]--;
+        }
+    }
+    return static_cast<uint8_t>(((~gp_buttons_ & 0x0Fu) << 4) | axis_bits);
+}
 
 uint8_t InputSystem::sdl_to_xt_scancode(SDL_Scancode sc) {
     switch (sc) {
@@ -89,6 +162,7 @@ uint8_t InputSystem::sdl_to_ascii(SDL_Keycode sym) {
 bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        std::lock_guard<std::mutex> lock(mtx_);
         switch (ev.type) {
             case SDL_QUIT:
                 return false;
@@ -172,6 +246,27 @@ bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                 }
                 break;
             }
+            case SDL_CONTROLLERDEVICEADDED: {
+                if (!controller_ && SDL_IsGameController(ev.cdevice.which)) {
+                    controller_ = SDL_GameControllerOpen(ev.cdevice.which);
+                    if (controller_) {
+                        std::printf("[INPUT] Connected GameController: %s\n",
+                                    SDL_GameControllerName(controller_));
+                    }
+                }
+                break;
+            }
+            case SDL_CONTROLLERDEVICEREMOVED: {
+                if (controller_) {
+                    SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller_);
+                    if (joy && SDL_JoystickInstanceID(joy) == ev.cdevice.which) {
+                        SDL_GameControllerClose(controller_);
+                        controller_ = nullptr;
+                        std::printf("[INPUT] Disconnected GameController\n");
+                    }
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -179,11 +274,18 @@ bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
     return true;
 }
 
+bool InputSystem::has_scancode() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return !scancode_queue_.empty();
+}
+
 uint8_t InputSystem::peek_scancode() const {
+    std::lock_guard<std::mutex> lock(mtx_);
     return scancode_queue_.empty() ? last_scancode_ : scancode_queue_.front();
 }
 
 uint8_t InputSystem::pop_scancode() {
+    std::lock_guard<std::mutex> lock(mtx_);
     if (scancode_queue_.empty()) return last_scancode_;
     uint8_t v = scancode_queue_.front();
     scancode_queue_.pop_front();
@@ -191,11 +293,23 @@ uint8_t InputSystem::pop_scancode() {
     return v;
 }
 
+uint8_t InputSystem::last_scancode() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return last_scancode_;
+}
+
+bool InputSystem::has_bios_key() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return !bios_key_queue_.empty();
+}
+
 uint16_t InputSystem::peek_bios_key() const {
+    std::lock_guard<std::mutex> lock(mtx_);
     return bios_key_queue_.empty() ? 0 : bios_key_queue_.front();
 }
 
 uint16_t InputSystem::pop_bios_key() {
+    std::lock_guard<std::mutex> lock(mtx_);
     if (bios_key_queue_.empty()) return 0;
     uint16_t v = bios_key_queue_.front();
     bios_key_queue_.pop_front();
@@ -203,6 +317,7 @@ uint16_t InputSystem::pop_bios_key() {
 }
 
 void InputSystem::set_mouse_bounds(int min_x, int max_x, int min_y, int max_y) {
+    std::lock_guard<std::mutex> lock(mtx_);
     mouse_min_x_ = min_x;
     mouse_max_x_ = max_x;
     mouse_min_y_ = min_y;
@@ -212,21 +327,50 @@ void InputSystem::set_mouse_bounds(int min_x, int max_x, int min_y, int max_y) {
 }
 
 void InputSystem::set_mouse_pos(int x, int y) {
+    std::lock_guard<std::mutex> lock(mtx_);
     mouse_x_ = std::clamp(x, mouse_min_x_, mouse_max_x_);
     mouse_y_ = std::clamp(y, mouse_min_y_, mouse_max_y_);
 }
 
 void InputSystem::set_mouse_callback(uint16_t mask, uint16_t sel, uint32_t off) {
+    std::lock_guard<std::mutex> lock(mtx_);
     mouse_cb_ = {mask, sel, off};
 }
 
+MouseCallback InputSystem::mouse_callback() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return mouse_cb_;
+}
+
+bool InputSystem::has_mouse_event() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return !mouse_event_queue_.empty();
+}
+
 MouseEvent InputSystem::pop_mouse_event() {
+    std::lock_guard<std::mutex> lock(mtx_);
     MouseEvent ev = mouse_event_queue_.front();
     mouse_event_queue_.pop_front();
     return ev;
 }
 
+int InputSystem::mouse_x() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return mouse_x_;
+}
+
+int InputSystem::mouse_y() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return mouse_y_;
+}
+
+uint16_t InputSystem::mouse_buttons() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return mouse_buttons_;
+}
+
 void InputSystem::consume_mickeys(int16_t& dx, int16_t& dy) {
+    std::lock_guard<std::mutex> lock(mtx_);
     dx = static_cast<int16_t>(std::clamp(mickey_dx_, -32768, 32767));
     dy = static_cast<int16_t>(std::clamp(mickey_dy_, -32768, 32767));
     mickey_dx_ = 0;
