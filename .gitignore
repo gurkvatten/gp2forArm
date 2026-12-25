@@ -1,0 +1,33 @@
+# Original Grand Prix 2 game files (copyrighted, must not be committed)
+Grand-Prix-II_DOS_EN_v10b/
+*.EXE
+*.exe
+*.DAT
+*.dat
+*.BIN
+*.bin
+*.JAM
+*.jam
+*.WAV
+*.wav
+*.MID
+*.mid
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Build artifacts
+build/
+cmake-build-*/
+*.o
+*.a
+*.dylib
+*.dSYM/
+
+# IDEs
+.vscode/
+.idea/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
