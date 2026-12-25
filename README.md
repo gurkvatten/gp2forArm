@@ -53,7 +53,7 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] True **Hor+ 3D Widescreen** (`16:10` / `16:9`): dynamically patches GP2's 3D horizontal projection constant (`Obj3 + 0xA6E4` / `0xA6EC`) while keeping vertical FOV unchanged, giving 1:1 car geometry with wider field of view live via `F9`
 - [x] **Performance overhaul:** 3D-race full-speed QEMU TCG block chaining (`count = 0` with STI-safe `UC_HOOK_CODE` yields & 64 MB JIT cache), zero-copy `uc_mem_map_ptr` VGA/Audio RAM, `O(1)` double-buffer swap, and full **PIT Channel 2 (`0x42`/`0x43`/`0x61`)** emulation for accurate Processor Occupancy — hitting **22–25 FPS** in SVGA 640×480!
 - [x] Clickable macOS **`gp2forArm.app`** bundle (`build/app/gp2forArm.app`) with native macOS folder picker on first launch (auto-saves to `~/Library/Application Support/gp2forArm/gp2forArm.cfg`)
-- [x] GitHub Actions CI workflow (`.github/workflows/build-macos.yml`) building and verifying `arm64` Release CLI & `.app` on `macos-14`
+- [x] GitHub Actions CI workflow (`.github/workflows/build-macos.yml`) building and verifying `arm64` Release CLI & `.app` on `macos-15`
 
 ---
 
