@@ -7,6 +7,8 @@
 #include "le_loader.hpp"
 #include "video.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -47,10 +49,12 @@ private:
     void setup_psp_and_env();
     void inject_irq(uint8_t intno);
     void dispatch_mouse_callback(const MouseEvent& ev);
+    void apply_hor_plus_fov(AspectMode mode);
 
     static void on_interrupt(uc_engine* uc, uint32_t intno, void* user_data);
     static uint32_t on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data);
     static void on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, void* user_data);
+    static void on_code_yield(uc_engine* uc, uint64_t address, uint32_t size, void* user_data);
     static bool on_unmapped_mem(uc_engine* uc, uc_mem_type type, uint64_t address,
                                 int size, int64_t value, void* user_data);
 
@@ -82,6 +86,7 @@ private:
 
     VmConfig config_;
     uc_engine* uc_ = nullptr;
+    uint8_t* conv_ram_ = nullptr; // Page-aligned 1 MB host backing for 0x00000000..0x000FFFFF
     std::unique_ptr<VideoSystem> video_;
     std::unique_ptr<InputSystem> input_;
     std::unique_ptr<AudioSystem> audio_;
@@ -94,12 +99,31 @@ private:
     uint32_t vga_retrace_toggle_ = 0;
     bool stopped_unhandled_ = false;
 
-    // 8253/8254 PIT Channel 0 timer state
+    // 8253/8254 PIT Channel 0 & Channel 2 timer state
     uint16_t pit_divisor_ = 65535; // Default ~18.2 Hz
     uint8_t pit_write_lo_ = 0;
     bool pit_expect_hi_ = false;
     uint16_t pit_latch_ = 0;
     bool pit_read_hi_ = false;
+
+    uint16_t pit2_reload_ = 18642;
+    uint8_t pit2_write_lo_ = 0;
+    bool pit2_expect_hi_ = false;
+    uint16_t pit2_latch_ = 0;
+    bool pit2_read_hi_ = false;
+    uint8_t port61_val_ = 0;
+    std::chrono::steady_clock::time_point pit2_start_time_{};
+
+    // GP2 v1.0b Hor+ 3D Widescreen FOV patch state (Obj 3 offsets 0xa6d8 / 0xa6e4 / 0xa6ec)
+    uint32_t obj1_base_ = 0;
+    uint32_t obj3_base_ = 0;
+    bool hor_plus_verified_ = false;
+    std::atomic<int> pending_aspect_mode_{-1};
+
+    // Same-thread synchronous yield for full-speed count=0 TCG block chaining
+    bool fast_mode_ = false;
+    uint32_t yield_check_ = 0;
+    std::chrono::steady_clock::time_point next_yield_time_{};
 };
 
 } // namespace gp2

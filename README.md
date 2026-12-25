@@ -49,6 +49,12 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Widescreen display modes (`4:3`, `16:10`, `16:9`, `Fill`) with live `F9` toggle
 - [x] Optional 60 Hz temporal frame blending (`F8` live toggle) + live GP2 FPS & mode status in the window title
 
+### Milestone 6 — True Hor+ Widescreen, Full-Speed TCG Chaining, macOS `.app` & CI ✅
+- [x] True **Hor+ 3D Widescreen** (`16:10` / `16:9`): dynamically patches GP2's 3D horizontal projection constant (`Obj3 + 0xA6E4` / `0xA6EC`) while keeping vertical FOV unchanged, giving 1:1 car geometry with wider field of view live via `F9`
+- [x] **Performance overhaul:** 3D-race full-speed QEMU TCG block chaining (`count = 0` with STI-safe `UC_HOOK_CODE` yields & 64 MB JIT cache), zero-copy `uc_mem_map_ptr` VGA/Audio RAM, `O(1)` double-buffer swap, and full **PIT Channel 2 (`0x42`/`0x43`/`0x61`)** emulation for accurate Processor Occupancy — hitting **22–25 FPS** in SVGA 640×480!
+- [x] Clickable macOS **`gp2forArm.app`** bundle (`build/app/gp2forArm.app`) with native macOS folder picker on first launch (auto-saves to `~/Library/Application Support/gp2forArm/gp2forArm.cfg`)
+- [x] GitHub Actions CI workflow (`.github/workflows/build-macos.yml`) building and verifying `arm64` Release CLI & `.app` on `macos-14`
+
 ---
 
 ## Controls & Hotkeys
@@ -58,7 +64,7 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 | Click window | Capture mouse for GP2 menus |
 | `Cmd+G` / `F12` | Release / toggle mouse capture |
 | `Cmd+F` / `F11` | Toggle borderless desktop fullscreen |
-| `F9` | Cycle aspect ratio (`4:3` → `16:10` → `16:9` → `Fill`) |
+| `F9` | Cycle Hor+ aspect ratio (`4:3` → `16:10` → `16:9` → `Fill`) |
 | `F8` | Toggle 60 Hz temporal frame blending |
 | `Cmd+Q` | Quit `gp2forArm` |
 
@@ -74,10 +80,12 @@ brew install cmake unicorn sdl2 pkg-config
 ### Build
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build -j
 ```
 
 ### Run
+* **Clickable macOS App:** Open `build/app/gp2forArm.app` (prompts for your Grand Prix 2 folder on first launch).
+* **Terminal CLI:**
 ```bash
 ./build/gp2forArm /path/to/GrandPrix2
 ```

@@ -12,7 +12,7 @@ namespace gp2 {
 // Emulates Sound Blaster DSP (ports 0x220-0x22F) + 8-bit DMA Channel 1 + SDL2 Audio output.
 class AudioSystem {
 public:
-    explicit AudioSystem(uc_engine* uc, bool headless = false);
+    explicit AudioSystem(uc_engine* uc, bool headless = false, const uint8_t* conv_ram = nullptr);
     ~AudioSystem();
 
     AudioSystem(const AudioSystem&) = delete;
@@ -31,7 +31,9 @@ private:
     void push_audio_block();
 
     uc_engine* uc_ = nullptr;
+    const uint8_t* conv_ram_ = nullptr;
     bool headless_ = false;
+    std::vector<uint8_t> pcm_buf_;
 
     // SDL2 audio device
     SDL_AudioDeviceID audio_dev_ = 0;

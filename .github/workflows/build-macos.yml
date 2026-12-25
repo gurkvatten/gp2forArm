@@ -1,0 +1,38 @@
+name: Build macOS (Apple Silicon)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies via Homebrew
+        run: brew install cmake unicorn sdl2 pkg-config
+
+      - name: Configure CMake (Release)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build CLI and gp2forArm.app
+        run: cmake --build build -j
+
+      - name: Verify build outputs
+        run: |
+          test -x build/gp2forArm
+          test -d build/app/gp2forArm.app
+          test -x build/app/gp2forArm.app/Contents/MacOS/gp2forArm
+          file build/gp2forArm
+
+      - name: Upload gp2forArm.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gp2forArm-macos-arm64
+          path: |
+            build/app/gp2forArm.app
+            gp2forArm.cfg.example

@@ -246,6 +246,12 @@ bool DosHle::handle_int21() {
             uint16_t fd = next_fd_++;
             files_[fd] = fp;
             std::printf("[DOS OPEN] '%s' -> fd=%u\n", dos_path.c_str(), fd);
+            const std::string lower_path = to_lower(dos_path);
+            if (lower_path.find("gamejams") != std::string::npos) {
+                in_race_ = true;
+            } else if (lower_path.find("f1pcsvga.bin") != std::string::npos) {
+                in_race_ = false;
+            }
             set_ax(uc_, fd);
             set_cf(uc_, false);
             return true;

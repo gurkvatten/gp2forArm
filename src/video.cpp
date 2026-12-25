@@ -37,7 +37,7 @@ void VideoSystem::toggle_fullscreen() {
     SDL_SetWindowFullscreen(window_, is_fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 }
 
-void VideoSystem::cycle_aspect_mode() {
+AspectMode VideoSystem::cycle_aspect_mode() {
     switch (aspect_mode_) {
         case AspectMode::Native4x3: aspect_mode_ = AspectMode::Wide16x10; break;
         case AspectMode::Wide16x10: aspect_mode_ = AspectMode::Wide16x9; break;
@@ -45,6 +45,7 @@ void VideoSystem::cycle_aspect_mode() {
         case AspectMode::Fill:      aspect_mode_ = AspectMode::Native4x3; break;
     }
     update_window_title();
+    return aspect_mode_;
 }
 
 void VideoSystem::toggle_frame_blend() {
@@ -200,19 +201,27 @@ void VideoSystem::set_vesa_mode(uint16_t mode) {
 void VideoSystem::flush_active_bank() {
     const uint32_t offset = static_cast<uint32_t>(current_bank_) * kBankSize;
     if (offset + kBankSize <= vram_.size()) {
-        uc_mem_read(uc_, kVgaWinAddr, vram_.data() + offset, kBankSize);
+        if (cfg_.vga_window_ptr) {
+            std::memcpy(vram_.data() + offset, cfg_.vga_window_ptr, kBankSize);
+        } else {
+            uc_mem_read(uc_, kVgaWinAddr, vram_.data() + offset, kBankSize);
+        }
     }
 }
 
 void VideoSystem::set_vesa_bank(uint16_t bank) {
     if (bank == current_bank_) return;
-    // Save outgoing 64 KB bank from Unicorn's 0xA0000 window into backing VRAM
+    // Save outgoing 64 KB bank from 0xA0000 window into backing VRAM
     flush_active_bank();
     current_bank_ = bank;
-    // Load incoming 64 KB bank into Unicorn's 0xA0000 window
+    // Load incoming 64 KB bank into 0xA0000 window
     const uint32_t offset = static_cast<uint32_t>(current_bank_) * kBankSize;
     if (offset + kBankSize <= vram_.size()) {
-        uc_mem_write(uc_, kVgaWinAddr, vram_.data() + offset, kBankSize);
+        if (cfg_.vga_window_ptr) {
+            std::memcpy(cfg_.vga_window_ptr, vram_.data() + offset, kBankSize);
+        } else {
+            uc_mem_write(uc_, kVgaWinAddr, vram_.data() + offset, kBankSize);
+        }
     }
 }
 
@@ -278,35 +287,39 @@ void VideoSystem::present() {
             got_snapshot = true;
             w = front_w_;
             h = front_h_;
-            const size_t num_pixels = static_cast<size_t>(w) * h;
-
-            // Quick sparse hash to detect when GP2 actually produced a new rendered frame
-            uint64_t hash = (static_cast<uint64_t>(w) << 16) | h;
-            const uint8_t* src = front_vram_.data();
-            const size_t step = std::max<size_t>(num_pixels / 512, 1);
-            for (size_t i = 0; i < num_pixels; i += step) {
-                hash = (hash * 1315423911ULL) ^ src[i];
-            }
-
-            if (hash != last_frame_hash_ || argb_buf_.size() != num_pixels) {
-                if (argb_buf_.size() == num_pixels) {
-                    prev_argb_buf_ = argb_buf_;
-                }
-                last_frame_hash_ = hash;
-                last_new_frame_time_ = now;
-                frames_in_window_++;
-            }
-
-            argb_buf_.resize(num_pixels);
-            const uint32_t* pal = front_pal_.data();
-            uint32_t* dst = argb_buf_.data();
-            for (size_t i = 0; i < num_pixels; ++i) {
-                dst[i] = pal[src[i]];
-            }
-            if (prev_argb_buf_.size() != num_pixels) {
-                prev_argb_buf_ = argb_buf_;
-            }
+            present_vram_.swap(front_vram_);
+            present_pal_ = front_pal_;
             front_dirty_ = false;
+        }
+    }
+
+    if (got_snapshot) {
+        const size_t num_pixels = static_cast<size_t>(w) * h;
+        // Quick sparse hash to detect when GP2 actually produced a new rendered frame
+        uint64_t hash = (static_cast<uint64_t>(w) << 16) | h;
+        const uint8_t* src = present_vram_.data();
+        const size_t step = std::max<size_t>(num_pixels / 512, 1);
+        for (size_t i = 0; i < num_pixels; i += step) {
+            hash = (hash * 1315423911ULL) ^ src[i];
+        }
+
+        if (hash != last_frame_hash_ || argb_buf_.size() != num_pixels) {
+            if (argb_buf_.size() == num_pixels) {
+                prev_argb_buf_.swap(argb_buf_);
+            }
+            last_frame_hash_ = hash;
+            last_new_frame_time_ = now;
+            frames_in_window_++;
+        }
+
+        argb_buf_.resize(num_pixels);
+        const uint32_t* pal = present_pal_.data();
+        uint32_t* dst = argb_buf_.data();
+        for (size_t i = 0; i < num_pixels; ++i) {
+            dst[i] = pal[src[i]];
+        }
+        if (prev_argb_buf_.size() != num_pixels) {
+            prev_argb_buf_ = argb_buf_;
         }
     }
 

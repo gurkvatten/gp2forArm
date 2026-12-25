@@ -5,8 +5,9 @@
 
 namespace gp2 {
 
-AudioSystem::AudioSystem(uc_engine* uc, bool headless)
+AudioSystem::AudioSystem(uc_engine* uc, bool headless, const uint8_t* conv_ram)
     : uc_(uc),
+      conv_ram_(conv_ram),
       headless_(headless),
       dma_start_time_(std::chrono::steady_clock::now()),
       last_stream_time_(std::chrono::steady_clock::now()),
@@ -328,11 +329,16 @@ bool AudioSystem::tick() {
     const uint32_t phys_base = (static_cast<uint32_t>(dma_page_) << 16) | dma_addr_;
     const uint32_t total_dma = std::max<uint32_t>(static_cast<uint32_t>(dma_count_) + 1u, 1u);
 
-    std::vector<uint8_t> pcm(to_read);
+    pcm_buf_.resize(to_read);
     uint32_t pos = 0;
     while (pos < to_read) {
         uint32_t chunk = std::min(to_read - pos, total_dma - stream_offset_);
-        uc_mem_read(uc_, phys_base + stream_offset_, pcm.data() + pos, chunk);
+        const uint32_t addr = phys_base + stream_offset_;
+        if (conv_ram_ && addr + chunk <= 0x00100000u) {
+            std::memcpy(pcm_buf_.data() + pos, conv_ram_ + addr, chunk);
+        } else {
+            uc_mem_read(uc_, addr, pcm_buf_.data() + pos, chunk);
+        }
         stream_offset_ = (stream_offset_ + chunk) % total_dma;
         pos += chunk;
     }
@@ -340,7 +346,7 @@ bool AudioSystem::tick() {
     if (!headless_ && audio_dev_ != 0 && speaker_on_) {
         const uint32_t max_queue = static_cast<uint32_t>(bytes_per_sec / 3);
         if (SDL_GetQueuedAudioSize(audio_dev_) < max_queue) {
-            SDL_QueueAudio(audio_dev_, pcm.data(), static_cast<Uint32>(pcm.size()));
+            SDL_QueueAudio(audio_dev_, pcm_buf_.data(), static_cast<Uint32>(pcm_buf_.size()));
         }
     }
 

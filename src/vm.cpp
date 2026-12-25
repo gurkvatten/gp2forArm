@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,8 @@ void check_uc(uc_err err, const char* what) {
 
 Gp2Vm::Gp2Vm(VmConfig config) : config_(std::move(config)) {
     check_uc(uc_open(UC_ARCH_X86, UC_MODE_32, &uc_), "uc_open");
+    // Give QEMU TCG a generous 64 MB JIT code cache to avoid TB cache thrashing in 3D
+    uc_ctl_set_tcg_buffer_size(uc_, 64u * 1024u * 1024u);
 }
 
 Gp2Vm::~Gp2Vm() {
@@ -36,6 +39,10 @@ Gp2Vm::~Gp2Vm() {
     if (uc_) {
         uc_close(uc_);
         uc_ = nullptr;
+    }
+    if (conv_ram_) {
+        std::free(conv_ram_);
+        conv_ram_ = nullptr;
     }
 }
 
@@ -63,7 +70,16 @@ void Gp2Vm::setup_psp_and_env() {
 }
 
 void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
-    check_uc(uc_mem_map(uc_, kConvMemBase, kConvMemSize, UC_PROT_ALL), "map conv mem");
+    // Back conventional 1 MB (including 0xA0000 VGA window) with page-aligned host RAM
+    // for zero-copy VESA bank switches and framebuffer reads.
+    void* raw_conv = nullptr;
+    if (posix_memalign(&raw_conv, 16384, kConvMemSize) != 0 || !raw_conv) {
+        throw std::runtime_error("Failed to allocate aligned conventional RAM");
+    }
+    conv_ram_ = static_cast<uint8_t*>(raw_conv);
+    std::memset(conv_ram_, 0, kConvMemSize);
+
+    check_uc(uc_mem_map_ptr(uc_, kConvMemBase, kConvMemSize, UC_PROT_ALL, conv_ram_), "map conv mem");
     check_uc(uc_mem_map(uc_, kGdtAddr, 0x00100000, UC_PROT_ALL), "map sys/GDT mem");
     check_uc(uc_mem_map(uc_, kExtMemBase, kExtMemSize, UC_PROT_ALL), "map ext mem");
     check_uc(uc_mem_map(uc_, kLfbBase, kLfbSize, UC_PROT_ALL), "map VESA LFB");
@@ -76,9 +92,10 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     vcfg.linear_filter = config_.linear_filter;
     vcfg.aspect_mode = config_.aspect_mode;
     vcfg.frame_blend = config_.frame_blend;
+    vcfg.vga_window_ptr = conv_ram_ + 0x000A0000;
     video_ = std::make_unique<VideoSystem>(uc_, vcfg);
     input_ = std::make_unique<InputSystem>();
-    audio_ = std::make_unique<AudioSystem>(uc_, config_.headless || !config_.audio_enabled);
+    audio_ = std::make_unique<AudioSystem>(uc_, config_.headless || !config_.audio_enabled, conv_ram_);
     dpmi_ = std::make_unique<DpmiHle>(uc_, kGdtAddr, kConvHeapBase, kConvHeapEnd,
                                       kExtHeapBase, kExtHeapEnd);
     dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_, config_.game_dir, kSelPsp);
@@ -150,6 +167,22 @@ void Gp2Vm::load_image(const LeImage& image) {
         }
         check_uc(uc_mem_write(uc_, obj.load_base, obj.data.data(), obj.data.size()),
                  "uc_mem_write(LE object)");
+        if (obj.index == 1) {
+            obj1_base_ = obj.load_base;
+        } else if (obj.index == 3) {
+            obj3_base_ = obj.load_base;
+        }
+    }
+
+    // Verify GP2 v1.0b 3D projection constants at Obj3+0xa6e4 (0x6666) & +0xa6e8 (0xAC7C)
+    if (obj3_base_ != 0) {
+        const uint32_t base_x = mem_read32(uc_, obj3_base_ + 0xA6E4);
+        const uint32_t base_y = mem_read32(uc_, obj3_base_ + 0xA6E8);
+        if (base_x == 0x00006666u && base_y == 0x0000AC7Cu) {
+            hor_plus_verified_ = true;
+            apply_hor_plus_fov(config_.aspect_mode);
+            std::printf("[WIDESCREEN] Verified GP2 3D projection constants (Hor+ FOV ready)\n");
+        }
     }
 
     entry_eip_ = image.entry_eip();
@@ -171,6 +204,22 @@ void Gp2Vm::load_image(const LeImage& image) {
     check_uc(uc_hook_add(uc_, &h_unmapped, UC_HOOK_MEM_UNMAPPED,
                          reinterpret_cast<void*>(on_unmapped_mem), this, 1, 0),
              "hook UNMAPPED");
+
+    // Hook ONLY the 3 STI-safe return addresses right after GP2's CLI PIT Ch2 timer reads
+    // (Obj1 + 0x6a9bc, 0x6a9da, 0x6aa1b). Using ranged UC_HOOK_CODE (zero overhead on all
+    // other instructions, ~1060 MIPS!) instead of UC_HOOK_MEM_READ (which slows every load!).
+    if (hor_plus_verified_ && obj1_base_ != 0) {
+        uc_hook h_c1 = 0, h_c2 = 0, h_c3 = 0;
+        uc_hook_add(uc_, &h_c1, UC_HOOK_CODE,
+                    reinterpret_cast<void*>(on_code_yield), this,
+                    obj1_base_ + 0x6A9BCu, obj1_base_ + 0x6A9BCu);
+        uc_hook_add(uc_, &h_c2, UC_HOOK_CODE,
+                    reinterpret_cast<void*>(on_code_yield), this,
+                    obj1_base_ + 0x6A9DAu, obj1_base_ + 0x6A9DAu);
+        uc_hook_add(uc_, &h_c3, UC_HOOK_CODE,
+                    reinterpret_cast<void*>(on_code_yield), this,
+                    obj1_base_ + 0x6AA1Bu, obj1_base_ + 0x6AA1Bu);
+    }
 }
 
 void Gp2Vm::inject_irq(uint8_t intno) {
@@ -199,6 +248,27 @@ void Gp2Vm::inject_irq(uint8_t intno) {
     reg_write32(uc_, UC_X86_REG_EFLAGS, eflags & ~0x200u); // Clear IF
     reg_write32(uc_, UC_X86_REG_CS, vec.selector);
     reg_write32(uc_, UC_X86_REG_EIP, vec.offset);
+}
+
+void Gp2Vm::apply_hor_plus_fov(AspectMode mode) {
+    if (!hor_plus_verified_ || obj3_base_ == 0) return;
+
+    // Vanilla 4:3 base_x = 26214 (0x6666). Scale horizontally by (4/3) / target_aspect
+    // while keeping base_y (0xAC7C) untouched for true Hor+ widescreen with 1:1 geometry.
+    uint32_t new_base_x = 26214u; // 4:3
+    if (mode == AspectMode::Wide16x10) {
+        new_base_x = 21845u; // 26214 * (4/3) / (16/10)
+    } else if (mode == AspectMode::Wide16x9 || mode == AspectMode::Fill) {
+        new_base_x = 19661u; // 26214 * (4/3) / (16/9)
+    }
+
+    mem_write32(uc_, obj3_base_ + 0xA6E4, new_base_x);
+    const uint32_t zoom_scaled = mem_read32(uc_, obj3_base_ + 0xA6D8);
+    if (zoom_scaled != 0) {
+        const uint32_t proj_x = static_cast<uint32_t>(
+            (static_cast<uint64_t>(new_base_x) * zoom_scaled) >> 8);
+        mem_write32(uc_, obj3_base_ + 0xA6EC, proj_x);
+    }
 }
 
 void Gp2Vm::dispatch_mouse_callback(const MouseEvent& ev) {
@@ -236,7 +306,10 @@ void Gp2Vm::dispatch_mouse_callback(const MouseEvent& ev) {
     reg_write32(uc_, UC_X86_REG_ESI, static_cast<uint16_t>(ev.total_mickey_x));
     reg_write32(uc_, UC_X86_REG_EDI, static_cast<uint16_t>(ev.total_mickey_y));
 
+    const bool saved_fast = fast_mode_;
+    fast_mode_ = false;
     uc_emu_start(uc_, cb.offset, kMouseRetAddr, 0, 20000);
+    fast_mode_ = saved_fast;
 
     reg_write32(uc_, UC_X86_REG_EAX, saved_eax);
     reg_write32(uc_, UC_X86_REG_EBX, saved_ebx);
@@ -258,7 +331,7 @@ void Gp2Vm::run() {
                 entry_eip_, initial_esp_,
                 config_.headless ? "headless" : "SDL2 interactive");
 
-    constexpr uint64_t kSliceInsns = 250000;
+    constexpr uint64_t kSliceInsns = 350000;
     uint64_t executed = 0;
     uc_err err = UC_ERR_OK;
 
@@ -277,12 +350,26 @@ void Gp2Vm::run() {
                 break;
             }
             const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
-            uint64_t batch = kSliceInsns;
-            if (config_.max_instructions > 0) {
-                batch = std::min(batch, config_.max_instructions - executed);
+            // Use rock-solid synchronous 350k slices in menus, and switch to full-speed
+            // count=0 TCG block chaining during the 3D race!
+            const bool want_fast = (!config_.headless && config_.max_instructions == 0 &&
+                                    hor_plus_verified_ && dos_ && dos_->in_race());
+            if (want_fast != fast_mode_) {
+                fast_mode_ = want_fast;
+                std::printf("[VM] %s\n", fast_mode_ ? "Enabled 3D race TCG block chaining"
+                                                    : "Switched to menu slice mode");
             }
-            err = uc_emu_start(uc_, eip, 0, 0, batch);
-            executed += batch;
+            if (fast_mode_) {
+                next_yield_time_ = clock::now() + std::chrono::milliseconds(4);
+                err = uc_emu_start(uc_, eip, 0, 0, 0);
+            } else {
+                uint64_t batch = kSliceInsns;
+                if (config_.max_instructions > 0) {
+                    batch = std::min(batch, config_.max_instructions - executed);
+                }
+                err = uc_emu_start(uc_, eip, 0, 0, batch);
+                executed += batch;
+            }
             if (err != UC_ERR_OK || stopped_unhandled_ || (dos_ && dos_->exited())) {
                 break;
             }
@@ -321,6 +408,12 @@ void Gp2Vm::run() {
                 inject_irq(0x08);
             } else {
                 const auto now = clock::now();
+
+                // Apply any pending Hor+ widescreen FOV change from main thread (F9)
+                int pending_aspect = pending_aspect_mode_.exchange(-1, std::memory_order_relaxed);
+                if (pending_aspect >= 0) {
+                    apply_hor_plus_fov(static_cast<AspectMode>(pending_aspect));
+                }
 
                 // Stream audio & fire Sound Blaster IRQ 7 (INT 0x0F)
                 if (audio_ && audio_->tick()) {
@@ -362,8 +455,6 @@ void Gp2Vm::run() {
     if (config_.headless) {
         cpu_loop();
     } else {
-        // Run x86-32 CPU + Audio + PIT on a dedicated thread so macOS Metal presentation
-        // and Cocoa event polling on the main thread NEVER stall emulation or audio!
         std::thread cpu_thread(cpu_loop);
         while (running.load(std::memory_order_relaxed)) {
             HostActions act = input_->poll_sdl_events(video_->width(), video_->height());
@@ -372,7 +463,10 @@ void Gp2Vm::run() {
                 break;
             }
             if (act.toggle_fullscreen) video_->toggle_fullscreen();
-            if (act.cycle_aspect) video_->cycle_aspect_mode();
+            if (act.cycle_aspect) {
+                AspectMode m = video_->cycle_aspect_mode();
+                pending_aspect_mode_.store(static_cast<int>(m), std::memory_order_relaxed);
+            }
             if (act.toggle_frame_blend) video_->toggle_frame_blend();
             video_->present();
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -445,11 +539,27 @@ void Gp2Vm::on_interrupt(uc_engine* uc, uint32_t intno, void* user_data) {
                     intno, eip, eax, ebx, ecx, edx);
         vm->stopped_unhandled_ = true;
         uc_emu_stop(uc);
+        return;
+    }
+
+    if (vm->fast_mode_ && reg_read16(uc, UC_X86_REG_CS) == kSelCode32 &&
+        (++vm->yield_check_ & 7u) == 0) {
+        if (std::chrono::steady_clock::now() >= vm->next_yield_time_) {
+            uc_emu_stop(uc);
+        }
     }
 }
 
 uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data) {
     auto* vm = static_cast<Gp2Vm*>(user_data);
+    // Yield on VGA retrace / gameport reads (never inside CLI PIT Ch2 0x61/0x42 reads)
+    if (vm->fast_mode_ && (port == 0x03DA || port == 0x0201) &&
+        reg_read16(uc, UC_X86_REG_CS) == kSelCode32 &&
+        (++vm->yield_check_ & 7u) == 0) {
+        if (std::chrono::steady_clock::now() >= vm->next_yield_time_) {
+            uc_emu_stop(uc);
+        }
+    }
     uint32_t sb_val = 0;
     if (vm->audio_ && vm->audio_->handle_port_in(port, sb_val)) {
         return sb_val;
@@ -460,8 +570,22 @@ uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_da
             vm->pit_read_hi_ = !vm->pit_read_hi_;
             return val;
         }
+        case 0x0042: { // PIT Channel 2 counter read (used by GP2 for high-res timing & PO)
+            uint32_t val = vm->pit2_read_hi_ ? ((vm->pit2_latch_ >> 8) & 0xFF) : (vm->pit2_latch_ & 0xFF);
+            vm->pit2_read_hi_ = !vm->pit2_read_hi_;
+            return val;
+        }
         case 0x0060: // Keyboard controller data port
             return vm->input_->pop_scancode();
+        case 0x0061: { // System Control Port B (bit 5 = PIT Channel 2 output / expired)
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - vm->pit2_start_time_)
+                                .count();
+            const uint32_t reload = (vm->pit2_reload_ == 0) ? 65536u : vm->pit2_reload_;
+            const int64_t ticks = (us > 0) ? (us * 1193182LL / 1000000LL) : 0;
+            const uint8_t out2 = (ticks >= static_cast<int64_t>(reload)) ? 0x20u : 0x00u;
+            return (vm->port61_val_ & 0x0Fu) | out2;
+        }
         case 0x0064: // Keyboard controller status port (bit 0 = output buffer full)
             return vm->input_->has_scancode() ? 0x01u : 0x00u;
         case 0x0201: // PC Gameport / Joystick (mapped from SDL2 GameController)
@@ -499,11 +623,23 @@ void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, 
             }
             return;
         }
+        case 0x0042: { // PIT Channel 2 reload value (lo then hi)
+            const uint8_t b = static_cast<uint8_t>(value & 0xFF);
+            if (!vm->pit2_expect_hi_) {
+                vm->pit2_write_lo_ = b;
+                vm->pit2_expect_hi_ = true;
+            } else {
+                vm->pit2_reload_ = static_cast<uint16_t>(vm->pit2_write_lo_) |
+                                   (static_cast<uint16_t>(b) << 8);
+                vm->pit2_expect_hi_ = false;
+                vm->pit2_start_time_ = std::chrono::steady_clock::now();
+            }
+            return;
+        }
         case 0x0043: { // PIT Mode/Command register
             const uint8_t cmd = static_cast<uint8_t>(value & 0xFF);
             if ((cmd & 0xC0) == 0x00) { // Channel 0
                 if ((cmd & 0x30) == 0x00) {
-                    // Latch current counter value derived from monotonic clock
                     auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch())
                                   .count();
@@ -514,7 +650,29 @@ void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, 
                 } else {
                     vm->pit_expect_hi_ = false;
                 }
+            } else if ((cmd & 0xC0) == 0x80) { // Channel 2
+                if ((cmd & 0x30) == 0x00) {
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - vm->pit2_start_time_)
+                                        .count();
+                    const uint32_t reload = (vm->pit2_reload_ == 0) ? 65536u : vm->pit2_reload_;
+                    const int64_t ticks = (us > 0) ? (us * 1193182LL / 1000000LL) : 0;
+                    vm->pit2_latch_ = (ticks >= static_cast<int64_t>(reload))
+                                          ? 0
+                                          : static_cast<uint16_t>((reload - ticks) & 0xFFFF);
+                    vm->pit2_read_hi_ = false;
+                } else {
+                    vm->pit2_expect_hi_ = false;
+                }
             }
+            return;
+        }
+        case 0x0061: { // System Control Port B (bit 0 = PIT Ch2 gate)
+            const uint8_t b = static_cast<uint8_t>(value & 0xFF);
+            if ((b & 0x01) && !(vm->port61_val_ & 0x01)) {
+                vm->pit2_start_time_ = std::chrono::steady_clock::now();
+            }
+            vm->port61_val_ = b;
             return;
         }
         case 0x0201: // PC Gameport trigger
@@ -535,6 +693,16 @@ void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, 
     if (vm->config_.trace_io) {
         uint32_t eip = reg_read32(uc, UC_X86_REG_EIP);
         std::printf("[IO OUT] EIP=0x%08x  port=0x%04x size=%d val=0x%x\n", eip, port, size, value);
+    }
+}
+
+void Gp2Vm::on_code_yield(uc_engine* uc, uint64_t address, uint32_t size, void* user_data) {
+    (void)address; (void)size;
+    auto* vm = static_cast<Gp2Vm*>(user_data);
+    if (vm->fast_mode_ && (++vm->yield_check_ & 7u) == 0) {
+        if (std::chrono::steady_clock::now() >= vm->next_yield_time_) {
+            uc_emu_stop(uc);
+        }
     }
 }
 

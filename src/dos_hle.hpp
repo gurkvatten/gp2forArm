@@ -33,6 +33,7 @@ public:
 
     bool exited() const { return exited_; }
     uint8_t exit_code() const { return exit_code_; }
+    bool in_race() const { return in_race_; }
 
 private:
     std::filesystem::path resolve_dos_path(const std::string& dos_path) const;
@@ -61,6 +62,7 @@ private:
 
     bool exited_ = false;
     uint8_t exit_code_ = 0;
+    bool in_race_ = false;
 };
 
 } // namespace gp2

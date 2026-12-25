@@ -20,6 +20,7 @@ struct VideoConfig {
     bool linear_filter = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
+    uint8_t* vga_window_ptr = nullptr; // Direct host pointer to 0xA0000 (64 KB) when mapped via uc_mem_map_ptr
 };
 
 class VideoSystem {
@@ -32,8 +33,9 @@ public:
 
     // Live display controls (called on macOS main thread)
     void toggle_fullscreen();
-    void cycle_aspect_mode();
+    AspectMode cycle_aspect_mode();
     void toggle_frame_blend();
+    AspectMode aspect_mode() const { return aspect_mode_; }
 
     // Mode management
     void set_vga_mode(uint8_t mode);
@@ -102,7 +104,9 @@ private:
     // Double-buffered snapshot shared with main SDL2 render thread
     mutable std::mutex frame_mtx_;
     std::vector<uint8_t> front_vram_;
+    std::vector<uint8_t> present_vram_; // Swapped in O(1) so frame_mtx_ is held for nanoseconds
     std::array<uint32_t, 256> front_pal_{};
+    std::array<uint32_t, 256> present_pal_{};
     uint16_t front_w_ = 640;
     uint16_t front_h_ = 480;
     bool front_dirty_ = false;
