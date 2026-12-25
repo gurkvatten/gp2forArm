@@ -74,6 +74,8 @@ AppConfig load_app_config(const std::filesystem::path& cfg_path) {
             else cfg.aspect_mode = AspectMode::Native4x3;
         } else if (key == "frame_blend") {
             cfg.frame_blend = parse_bool(val);
+        } else if (key == "animated_cockpit") {
+            cfg.animated_cockpit = parse_bool(val);
         } else if (key == "controls") {
             const std::string v = to_lower(val);
             if (v == "arrows") cfg.controls = ControlProfile::Arrows;

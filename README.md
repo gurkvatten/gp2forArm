@@ -60,6 +60,12 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] **Modern driving controls:** Configurable keyboard profiles (`controls = classic | arrows | wasd` or `--controls`) plus gamepad/steering wheel `steering_deadzone` and `steering_sensitivity` tuning
 - [x] **Zero-copy 32 MB extended RAM (`uc_mem_map_ptr`):** Direct page-aligned host RAM backing for both conventional and extended memory
 
+### Milestone 8 — x86GP2-Style Animated Wheel & Real 3D Cockpit Front Tyres (`F7`) ✅
+- [x] **Real 3D cockpit front tyres (`GP2.EXE` 3D engine hook):** Enables GP2's built-in own-car 3D cockpit rendering (`Obj3 + 0x18EE4` + `Obj1 + 0x28598` Cam 0 visibility mask) so your car's actual 3D spinning & steering front wheels render natively behind the cockpit mirrors and nose cowling
+- [x] **Animated `MOMO` steering wheel:** Precisely masks and smoothly rotates the live-rendered `MOMO` wheel rim and T-spoke at 60 Hz in response to keyboard (`classic`/`arrows`/`wasd`) or gamepad/wheel steering, preserving the LCD display and LED rev lights untouched
+- [x] **Palette-independent auto-detection & live toggle:** Automatically activates only in SVGA 640×480 cockpit view across all teams/mods (stays off in menus and TV cameras), configurable via `animated_cockpit = true` in `gp2forArm.cfg` or toggled live with `F7`
+- [x] **DOS file-save & pause-menu fixes:** Added `INT 21h` `AH=41h` (Delete), `56h` (Rename), `6Ch` (Extended Open/Create) + write flushing so GP2 saves `F1GSTATE.SAV` reliably on `Main Menu → Exit`, and added debounce around `P`/`Esc` for stable pause menus
+
 ---
 
 ## Controls & Hotkeys
@@ -71,6 +77,7 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 | `Cmd+F` / `F11` | Toggle borderless desktop fullscreen |
 | `F9` | Cycle Hor+ aspect ratio (`4:3` → `16:10` → `16:9` → `Fill`) |
 | `F8` | Toggle 60 Hz temporal frame blending |
+| `F7` | Toggle x86GP2-style animated steering wheel |
 | `Cmd+Q` | Quit `gp2forArm` |
 
 ---

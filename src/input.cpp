@@ -88,6 +88,39 @@ uint8_t InputSystem::gameport_read() {
     return static_cast<uint8_t>(((~gp_buttons_ & 0x0Fu) << 4) | axis_bits);
 }
 
+DrivingTelemetry InputSystem::driving_telemetry(bool in_race) const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    DrivingTelemetry t{};
+    t.in_race = in_race;
+    t.throttle = throttle_held_;
+    t.brake = brake_held_;
+
+    float steer = 0.0f;
+    if (steer_left_held_) steer -= 1.0f;
+    if (steer_right_held_) steer += 1.0f;
+
+    if (controller_) {
+        float fx = static_cast<float>(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX)) / 32767.0f;
+        const float dz = cfg_.steering_deadzone;
+        if (std::fabs(fx) >= dz) {
+            const float sign = (fx < 0.0f) ? -1.0f : 1.0f;
+            const float mag = (std::fabs(fx) - dz) / std::max(1.0f - dz, 0.01f);
+            float gp_steer = std::clamp(sign * mag * cfg_.steering_sensitivity, -1.0f, 1.0f);
+            if (std::fabs(gp_steer) > std::fabs(steer)) {
+                steer = gp_steer;
+            }
+        }
+        int rt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        int lt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+        int ly = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTY);
+        if (rt > 4000 || ly < -6000) t.throttle = true;
+        if (lt > 4000 || ly > 6000) t.brake = true;
+    }
+
+    t.steer_target = steer;
+    return t;
+}
+
 uint8_t InputSystem::sdl_to_xt_scancode(SDL_Scancode sc) const {
     // Remap modern driving profiles directly onto GP2's default race keys (A/Z/,/.)
     if (cfg_.controls == ControlProfile::Arrows) {
@@ -219,6 +252,10 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                     actions.toggle_frame_blend = true;
                     break;
                 }
+                if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_F7) {
+                    actions.toggle_animated_cockpit = true;
+                    break;
+                }
                 if (ev.type == SDL_KEYDOWN &&
                     (ev.key.keysym.sym == SDLK_F12 ||
                      ((ev.key.keysym.mod & KMOD_GUI) && ev.key.keysym.sym == SDLK_g))) {
@@ -227,10 +264,16 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                 }
                 uint8_t xt = sdl_to_xt_scancode(ev.key.keysym.scancode);
                 if (xt != 0) {
-                    uint8_t code = (ev.type == SDL_KEYDOWN) ? xt : static_cast<uint8_t>(xt | 0x80);
+                    const bool down = (ev.type == SDL_KEYDOWN);
+                    if (xt == 0x33) steer_left_held_ = down;
+                    else if (xt == 0x34) steer_right_held_ = down;
+                    else if (xt == 0x1E) throttle_held_ = down;
+                    else if (xt == 0x2C) brake_held_ = down;
+
+                    uint8_t code = down ? xt : static_cast<uint8_t>(xt | 0x80);
                     scancode_queue_.push_back(code);
                     last_scancode_ = code;
-                    if (ev.type == SDL_KEYDOWN) {
+                    if (down) {
                         uint8_t ascii = sdl_to_ascii(ev.key.keysym.sym);
                         bios_key_queue_.push_back(static_cast<uint16_t>((xt << 8) | ascii));
                     }

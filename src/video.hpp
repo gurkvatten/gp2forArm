@@ -1,10 +1,12 @@
 #pragma once
 
+#include "cockpit.hpp"
 #include "config.hpp"
 
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 #include <SDL.h>
@@ -20,6 +22,9 @@ struct VideoConfig {
     bool linear_filter = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
+    bool animated_cockpit = true;
+    std::filesystem::path game_dir;
+    std::filesystem::path mod_dir;
     uint8_t* vga_window_ptr = nullptr; // Direct host pointer to 0xA0000 (64 KB) when mapped via uc_mem_map_ptr
 };
 
@@ -35,6 +40,7 @@ public:
     void toggle_fullscreen();
     AspectMode cycle_aspect_mode();
     void toggle_frame_blend();
+    bool toggle_animated_cockpit();
     AspectMode aspect_mode() const { return aspect_mode_; }
 
     // Mode management
@@ -61,7 +67,7 @@ public:
     // Publish a thread-safe snapshot of VRAM + palette for the main SDL2 render thread
     void publish_frame();
     // Present the latest published snapshot to the SDL2 window (called on macOS main thread)
-    void present();
+    void present(const DrivingTelemetry& telem = {});
 
     // Save current framebuffer as a PPM image (useful for headless testing/debugging)
     bool save_ppm(const char* path);
@@ -82,6 +88,8 @@ private:
     bool is_fullscreen_ = false;
     AspectMode aspect_mode_ = AspectMode::Native4x3;
     bool frame_blend_ = false;
+    bool animated_cockpit_ = true;
+    CockpitOverlay cockpit_;
 
     uint8_t vga_mode_ = 0x03;
     uint16_t vesa_mode_ = 0x0003;
@@ -93,9 +101,11 @@ private:
     std::vector<uint32_t> argb_buf_;
     std::vector<uint32_t> prev_argb_buf_;
     std::vector<uint32_t> blend_argb_buf_;
+    std::vector<uint32_t> composited_buf_;
 
     // Frame rate & temporal blending tracking (main thread)
     std::chrono::steady_clock::time_point last_new_frame_time_;
+    std::chrono::steady_clock::time_point last_present_time_;
     std::chrono::steady_clock::time_point last_title_update_;
     float measured_fps_ = 0.0f;
     uint32_t frames_in_window_ = 0;

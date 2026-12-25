@@ -29,6 +29,7 @@ struct AppConfig {
     bool audio_enabled = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;   // Optional 60 Hz temporal blending for smoother 25.6 FPS motion
+    bool animated_cockpit = true; // x86GP2-style rotating MOMO wheel & turning front tyres (F7)
     ControlProfile controls = ControlProfile::Classic;
     float steering_deadzone = 0.08f;   // 0.0 .. 0.5
     float steering_sensitivity = 1.0f; // 0.3 .. 2.5

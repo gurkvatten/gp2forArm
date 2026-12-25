@@ -317,8 +317,22 @@ bool DosHle::handle_int21() {
                 return true;
             }
             size_t n = std::fwrite(buf.data(), 1, ecx, it->second);
+            std::fflush(it->second);
             reg_write32(uc_, UC_X86_REG_EAX, static_cast<uint32_t>(n));
             set_cf(uc_, false);
+            return true;
+        }
+        case 0x41: { // Delete file (DS:EDX = path)
+            std::string dos_path = mem_read_cstr(uc_, ds_base + edx);
+            std::filesystem::path host_path = resolve_dos_path(dos_path, /*for_write=*/true);
+            std::error_code ec;
+            if (std::filesystem::remove(host_path, ec)) {
+                std::printf("[DOS DELETE] '%s'\n", dos_path.c_str());
+                set_cf(uc_, false);
+            } else {
+                set_ax(uc_, 0x0002); // File not found
+                set_cf(uc_, true);
+            }
             return true;
         }
         case 0x42: { // LSEEK (BX = handle, CX:DX = signed offset, AL = origin)
@@ -434,6 +448,68 @@ bool DosHle::handle_int21() {
         case 0x51: // Get current PSP selector
         case 0x62: {
             set_bx(uc_, psp_selector_);
+            set_cf(uc_, false);
+            return true;
+        }
+        case 0x56: { // Rename file (DS:EDX = old path, ES:EDI = new path)
+            const uint16_t es = reg_read16(uc_, UC_X86_REG_ES);
+            const uint32_t es_base = dpmi_.selector_base(es);
+            const uint32_t edi = reg_read32(uc_, UC_X86_REG_EDI);
+            std::string old_dos = mem_read_cstr(uc_, ds_base + edx);
+            std::string new_dos = mem_read_cstr(uc_, es_base + edi);
+            std::filesystem::path old_host = resolve_dos_path(old_dos, /*for_write=*/true);
+            std::filesystem::path new_host = resolve_dos_path(new_dos, /*for_write=*/true);
+            std::error_code ec;
+            std::filesystem::rename(old_host, new_host, ec);
+            if (!ec) {
+                std::printf("[DOS RENAME] '%s' -> '%s'\n", old_dos.c_str(), new_dos.c_str());
+                set_cf(uc_, false);
+            } else {
+                set_ax(uc_, 0x0002);
+                set_cf(uc_, true);
+            }
+            return true;
+        }
+        case 0x6C: { // Extended Open/Create (DS:ESI = path, BX = mode, DX = action)
+            const uint32_t esi = reg_read32(uc_, UC_X86_REG_ESI);
+            std::string dos_path = mem_read_cstr(uc_, ds_base + esi);
+            const uint8_t mode_bits = static_cast<uint8_t>(bx & 0x03);
+            const uint16_t action = static_cast<uint16_t>(edx & 0xFFFF);
+            std::filesystem::path host_path = resolve_dos_path(dos_path, /*for_write=*/mode_bits != 0);
+            std::error_code ec;
+            const bool existed = std::filesystem::exists(host_path, ec);
+            const char* fmode = "rb";
+            uint16_t result_action = 1; // 1=opened, 2=created, 3=replaced
+            if (existed) {
+                if ((action & 0x0F) == 0x02) {
+                    fmode = "w+b";
+                    result_action = 3;
+                } else {
+                    fmode = (mode_bits == 0) ? "rb" : "r+b";
+                    result_action = 1;
+                }
+            } else {
+                if ((action & 0xF0) == 0x10) {
+                    fmode = "w+b";
+                    result_action = 2;
+                } else {
+                    set_ax(uc_, 0x0002);
+                    set_cf(uc_, true);
+                    return true;
+                }
+            }
+            std::FILE* fp = std::fopen(host_path.c_str(), fmode);
+            if (!fp) {
+                set_ax(uc_, 0x0002);
+                set_cf(uc_, true);
+                return true;
+            }
+            uint16_t fd = next_fd_++;
+            files_[fd] = fp;
+            std::printf("[DOS EXT-OPEN] '%s' -> fd=%u (action=%u)\n",
+                        dos_path.c_str(), fd, result_action);
+            set_ax(uc_, fd);
+            set_cx(uc_, result_action);
             set_cf(uc_, false);
             return true;
         }

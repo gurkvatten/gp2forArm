@@ -103,6 +103,9 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     vcfg.linear_filter = config_.linear_filter;
     vcfg.aspect_mode = config_.aspect_mode;
     vcfg.frame_blend = config_.frame_blend;
+    vcfg.animated_cockpit = config_.animated_cockpit;
+    vcfg.game_dir = config_.game_dir;
+    vcfg.mod_dir = config_.mod_dir;
     vcfg.vga_window_ptr = conv_ram_ + 0x000A0000;
     video_ = std::make_unique<VideoSystem>(uc_, vcfg);
 
@@ -203,6 +206,16 @@ void Gp2Vm::load_image(const LeImage& image) {
         }
     }
 
+    // Verify GP2 v1.0b 3D own-car cockpit rendering hook (Obj1+0x28598 == EB 06, Obj3+0x18EE4 == 00)
+    if (obj1_base_ != 0 && obj3_base_ != 0) {
+        if (mem_read8(uc_, obj1_base_ + 0x28598) == 0xEBu &&
+            mem_read8(uc_, obj1_base_ + 0x28599) == 0x06u) {
+            cockpit_3d_verified_ = true;
+            apply_cockpit_3d_wheels(config_.animated_cockpit);
+            std::printf("[COCKPIT] Verified GP2 3D own-car cockpit wheels hook (F7 live toggle)\n");
+        }
+    }
+
     entry_eip_ = image.entry_eip();
     initial_esp_ = image.initial_esp();
 
@@ -287,6 +300,19 @@ void Gp2Vm::apply_hor_plus_fov(AspectMode mode) {
             (static_cast<uint64_t>(new_base_x) * zoom_scaled) >> 8);
         mem_write32(uc_, obj3_base_ + 0xA6EC, proj_x);
     }
+}
+
+void Gp2Vm::apply_cockpit_3d_wheels(bool enable) {
+    if (!cockpit_3d_verified_ || obj1_base_ == 0 || obj3_base_ == 0) return;
+
+    // 1. Toggle GP2's built-in "render own 3D car in cockpit" flag at Obj3+0x18EE4 (0x2C8EE4)
+    mem_write8(uc_, obj3_base_ + 0x18EE4, enable ? 0xFFu : 0x00u);
+
+    // 2. Patch Obj1+0x28598 (jmp +6 over `mov [0x2c40b4], edx`) to NOPs when enabled so
+    //    Cam 0 also sets onboard_car_ptr (0x2c40b4) and applies Cam 0's 3D part visibility mask!
+    const uint8_t bytes[2] = {enable ? uint8_t{0x90} : uint8_t{0xEB},
+                              enable ? uint8_t{0x90} : uint8_t{0x06}};
+    uc_mem_write(uc_, obj1_base_ + 0x28598, bytes, 2);
 }
 
 void Gp2Vm::dispatch_mouse_callback(const MouseEvent& ev) {
@@ -411,6 +437,8 @@ void Gp2Vm::run() {
                             // is pressed so pause/quit dialogs never stall; auto-resumes in 3D!
                             if (sc == 0x01 || sc == 0x19) {
                                 fast_mode_paused_ = true;
+                                resume_yield_hits_ = 0;
+                                fast_mode_resume_after_ = clock::now() + std::chrono::milliseconds(1500);
                             }
                             if (mem_read8(uc_, kbd_base + 0x11) == 0xFF) {
                                 mem_write8(uc_, kbd_base + 0x12, 0xFF);
@@ -436,6 +464,11 @@ void Gp2Vm::run() {
                 int pending_aspect = pending_aspect_mode_.exchange(-1, std::memory_order_relaxed);
                 if (pending_aspect >= 0) {
                     apply_hor_plus_fov(static_cast<AspectMode>(pending_aspect));
+                }
+                // Apply any pending 3D cockpit wheels toggle from main thread (F7)
+                int pending_c3d = pending_cockpit_3d_.exchange(-1, std::memory_order_relaxed);
+                if (pending_c3d >= 0) {
+                    apply_cockpit_3d_wheels(pending_c3d != 0);
                 }
 
                 // Stream audio & fire Sound Blaster IRQ 7 (INT 0x0F)
@@ -491,7 +524,12 @@ void Gp2Vm::run() {
                 pending_aspect_mode_.store(static_cast<int>(m), std::memory_order_relaxed);
             }
             if (act.toggle_frame_blend) video_->toggle_frame_blend();
-            video_->present();
+            if (act.toggle_animated_cockpit) {
+                bool on = video_->toggle_animated_cockpit();
+                pending_cockpit_3d_.store(on ? 1 : 0, std::memory_order_relaxed);
+            }
+            const bool in_race = (dos_ && dos_->in_race());
+            video_->present(input_->driving_telemetry(in_race));
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
         cpu_thread.join();
@@ -722,9 +760,15 @@ void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, 
 void Gp2Vm::on_code_yield(uc_engine* uc, uint64_t address, uint32_t size, void* user_data) {
     (void)address; (void)size;
     auto* vm = static_cast<Gp2Vm*>(user_data);
-    // Active 3D race timer loop reached -> safe to resume full-speed TCG chaining after unpause
+    // Resume full-speed TCG chaining only after the pause debounce window has passed
+    // AND GP2 has actively executed the 3D race timer loop 25+ times (proving pause closed).
     if (vm->fast_mode_paused_) {
-        vm->fast_mode_paused_ = false;
+        if (std::chrono::steady_clock::now() >= vm->fast_mode_resume_after_) {
+            if (++vm->resume_yield_hits_ >= 25) {
+                vm->fast_mode_paused_ = false;
+                vm->resume_yield_hits_ = 0;
+            }
+        }
     }
     if (vm->fast_mode_ && (++vm->yield_check_ & 7u) == 0) {
         if (std::chrono::steady_clock::now() >= vm->next_yield_time_) {

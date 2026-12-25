@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cockpit.hpp"
 #include "config.hpp"
 
 #include <cstdint>
@@ -41,6 +42,7 @@ struct HostActions {
     bool toggle_fullscreen = false;
     bool cycle_aspect = false;
     bool toggle_frame_blend = false;
+    bool toggle_animated_cockpit = false;
 };
 
 class InputSystem {
@@ -54,6 +56,9 @@ public:
     // PC Gameport (port 0x0201) mapped from SDL2 GameController / wheel
     void gameport_trigger();
     uint8_t gameport_read();
+
+    // Live steering/pedal telemetry for animated cockpit overlay
+    DrivingTelemetry driving_telemetry(bool in_race) const;
 
     // Keyboard port 0x60 / 0x64
     bool has_scancode() const;
@@ -107,6 +112,12 @@ private:
     SDL_GameController* controller_ = nullptr;
     uint32_t gp_axis_countdown_[4]{0, 0, 0, 0};
     uint8_t gp_buttons_ = 0; // Active-high internal; inverted to active-low on port 0x201
+
+    // Live keyboard driving states (post-profile mapping) for animated cockpit
+    bool steer_left_held_ = false;
+    bool steer_right_held_ = false;
+    bool throttle_held_ = false;
+    bool brake_held_ = false;
 };
 
 } // namespace gp2

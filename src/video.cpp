@@ -13,8 +13,10 @@ VideoSystem::VideoSystem(uc_engine* uc, VideoConfig cfg)
       is_fullscreen_(cfg.fullscreen),
       aspect_mode_(cfg.aspect_mode),
       frame_blend_(cfg.frame_blend),
+      animated_cockpit_(cfg.animated_cockpit),
       vram_(kVramSize, 0),
       last_new_frame_time_(std::chrono::steady_clock::now()),
+      last_present_time_(std::chrono::steady_clock::now()),
       last_title_update_(std::chrono::steady_clock::now()) {
     // Initialize default grayscale palette so pixels are visible even before DAC writes
     for (int i = 0; i < 256; ++i) {
@@ -27,6 +29,9 @@ VideoSystem::VideoSystem(uc_engine* uc, VideoConfig cfg)
             std::fprintf(stderr, "[SDL] SDL_Init failed: %s (falling back to headless)\n",
                          SDL_GetError());
             headless_ = true;
+        }
+        if (!cfg_.game_dir.empty()) {
+            cockpit_.load_from_game_dir(cfg_.game_dir, cfg_.mod_dir);
         }
     }
 }
@@ -53,6 +58,13 @@ void VideoSystem::toggle_frame_blend() {
     update_window_title();
 }
 
+bool VideoSystem::toggle_animated_cockpit() {
+    animated_cockpit_ = !animated_cockpit_;
+    std::printf("[COCKPIT] Animated wheel & 3D front tyres: %s\n", animated_cockpit_ ? "ON" : "OFF");
+    update_window_title();
+    return animated_cockpit_;
+}
+
 void VideoSystem::update_window_title() {
     if (!window_) return;
     const char* aspect_str = "4:3";
@@ -62,12 +74,13 @@ void VideoSystem::update_window_title() {
         case AspectMode::Wide16x9:  aspect_str = "16:9"; break;
         case AspectMode::Fill:      aspect_str = "Fill"; break;
     }
-    char title[128];
+    char title[160];
     std::snprintf(title, sizeof(title),
-                  "gp2forArm — Grand Prix 2 | %ux%u | %.1f FPS | %s%s",
+                  "gp2forArm — Grand Prix 2 | %ux%u | %.1f FPS | %s%s%s",
                   tex_w_ ? tex_w_ : width_, tex_h_ ? tex_h_ : height_,
                   measured_fps_, aspect_str,
-                  frame_blend_ ? " | Blend ON" : "");
+                  frame_blend_ ? " | Blend" : "",
+                  (animated_cockpit_ && cockpit_.is_loaded()) ? " | Cockpit" : "");
     SDL_SetWindowTitle(window_, title);
 }
 
@@ -273,7 +286,7 @@ void VideoSystem::publish_frame() {
     front_dirty_ = true;
 }
 
-void VideoSystem::present() {
+void VideoSystem::present(const DrivingTelemetry& telem) {
     if (headless_) return;
 
     const auto now = std::chrono::steady_clock::now();
@@ -323,7 +336,14 @@ void VideoSystem::present() {
         }
     }
 
-    if (!got_snapshot && !frame_blend_) return;
+    const bool live_cockpit = animated_cockpit_ && cockpit_.is_loaded() &&
+                              telem.in_race && w == 640 && h == 480;
+    if (!got_snapshot && !frame_blend_) {
+        if (!live_cockpit) return;
+        const auto since_present =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_present_time_).count();
+        if (since_present < 16) return;
+    }
     if (argb_buf_.empty()) return;
 
     if (!window_) {
@@ -362,6 +382,15 @@ void VideoSystem::present() {
         }
     }
 
+    if (live_cockpit && present_vram_.size() == argb_buf_.size()) {
+        composited_buf_.resize(argb_buf_.size());
+        std::memcpy(composited_buf_.data(), upload_ptr, argb_buf_.size() * sizeof(uint32_t));
+        cockpit_.apply(present_vram_.data(), present_pal_.data(), composited_buf_.data(),
+                       w, h, telem);
+        upload_ptr = composited_buf_.data();
+    }
+
+    last_present_time_ = now;
     SDL_UpdateTexture(texture_, nullptr, upload_ptr, static_cast<int>(w * 4));
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);

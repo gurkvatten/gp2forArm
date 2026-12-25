@@ -83,6 +83,7 @@ void save_user_game_dir(const std::filesystem::path& game_dir) {
         ofs << "aspect_mode = 4:3\n";
         ofs << "linear_filter = true\n";
         ofs << "frame_blend = false\n";
+        ofs << "animated_cockpit = true\n";
         ofs << "audio_enabled = true\n";
         std::printf("[CFG] Saved configuration to %s\n", cfg_path.c_str());
     }
@@ -106,6 +107,7 @@ int main(int argc, char** argv) {
         cfg.linear_filter = app_cfg.linear_filter;
         cfg.aspect_mode = app_cfg.aspect_mode;
         cfg.frame_blend = app_cfg.frame_blend;
+        cfg.animated_cockpit = app_cfg.animated_cockpit;
         cfg.controls = app_cfg.controls;
         cfg.steering_deadzone = app_cfg.steering_deadzone;
         cfg.steering_sensitivity = app_cfg.steering_sensitivity;
@@ -118,6 +120,8 @@ int main(int argc, char** argv) {
                 cfg.fullscreen = true;
             } else if (std::strcmp(argv[i], "--no-audio") == 0) {
                 cfg.audio_enabled = false;
+            } else if (std::strcmp(argv[i], "--no-animated-cockpit") == 0) {
+                cfg.animated_cockpit = false;
             } else if (std::strcmp(argv[i], "--trace-io") == 0) {
                 cfg.trace_io = true;
             } else if (std::strcmp(argv[i], "--mod-dir") == 0 && i + 1 < argc) {

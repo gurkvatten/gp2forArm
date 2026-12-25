@@ -29,6 +29,7 @@ struct VmConfig {
     bool linear_filter = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
+    bool animated_cockpit = true;
     ControlProfile controls = ControlProfile::Classic;
     float steering_deadzone = 0.08f;
     float steering_sensitivity = 1.0f;
@@ -54,6 +55,7 @@ private:
     void inject_irq(uint8_t intno);
     void dispatch_mouse_callback(const MouseEvent& ev);
     void apply_hor_plus_fov(AspectMode mode);
+    void apply_cockpit_3d_wheels(bool enable);
 
     static void on_interrupt(uc_engine* uc, uint32_t intno, void* user_data);
     static uint32_t on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data);
@@ -119,15 +121,19 @@ private:
     uint8_t port61_val_ = 0;
     std::chrono::steady_clock::time_point pit2_start_time_{};
 
-    // GP2 v1.0b Hor+ 3D Widescreen hook state
+    // GP2 v1.0b Hor+ 3D Widescreen & 3D Cockpit Wheels hook state
     uint32_t obj1_base_ = 0;
     uint32_t obj3_base_ = 0;
     bool hor_plus_verified_ = false;
+    bool cockpit_3d_verified_ = false;
     std::atomic<int> pending_aspect_mode_{-1};
+    std::atomic<int> pending_cockpit_3d_{-1};
 
     // Same-thread synchronous yield for full-speed count=0 TCG block chaining
     bool fast_mode_ = false;
     bool fast_mode_paused_ = false;
+    uint32_t resume_yield_hits_ = 0;
+    std::chrono::steady_clock::time_point fast_mode_resume_after_{};
     uint32_t yield_check_ = 0;
     std::chrono::steady_clock::time_point next_yield_time_{};
 };
