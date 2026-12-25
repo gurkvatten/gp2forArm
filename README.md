@@ -55,6 +55,11 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Clickable macOS **`gp2forArm.app`** bundle (`build/app/gp2forArm.app`) with native macOS folder picker on first launch (auto-saves to `~/Library/Application Support/gp2forArm/gp2forArm.cfg`)
 - [x] GitHub Actions CI workflow (`.github/workflows/build-macos.yml`) building and verifying `arm64` Release CLI & `.app` on `macos-15`
 
+### Milestone 7 — Mod Overlay, Modern Controls & Zero-Copy Extended RAM ✅
+- [x] **Non-destructive mod overlay (`mod_dir`):** Configure `mod_dir` in `gp2forArm.cfg` (or `--mod-dir <path>`) to load community carsets, tracks, and sound packs without modifying your vanilla GP2 files
+- [x] **Modern driving controls:** Configurable keyboard profiles (`controls = classic | arrows | wasd` or `--controls`) plus gamepad/steering wheel `steering_deadzone` and `steering_sensitivity` tuning
+- [x] **Zero-copy 32 MB extended RAM (`uc_mem_map_ptr`):** Direct page-aligned host RAM backing for both conventional and extended memory
+
 ---
 
 ## Controls & Hotkeys

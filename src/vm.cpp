@@ -44,6 +44,10 @@ Gp2Vm::~Gp2Vm() {
         std::free(conv_ram_);
         conv_ram_ = nullptr;
     }
+    if (ext_ram_) {
+        std::free(ext_ram_);
+        ext_ram_ = nullptr;
+    }
 }
 
 void Gp2Vm::setup_psp_and_env() {
@@ -79,9 +83,16 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     conv_ram_ = static_cast<uint8_t*>(raw_conv);
     std::memset(conv_ram_, 0, kConvMemSize);
 
+    void* raw_ext = nullptr;
+    if (posix_memalign(&raw_ext, 16384, kExtMemSize) != 0 || !raw_ext) {
+        throw std::runtime_error("Failed to allocate aligned extended RAM");
+    }
+    ext_ram_ = static_cast<uint8_t*>(raw_ext);
+    std::memset(ext_ram_, 0, kExtMemSize);
+
     check_uc(uc_mem_map_ptr(uc_, kConvMemBase, kConvMemSize, UC_PROT_ALL, conv_ram_), "map conv mem");
     check_uc(uc_mem_map(uc_, kGdtAddr, 0x00100000, UC_PROT_ALL), "map sys/GDT mem");
-    check_uc(uc_mem_map(uc_, kExtMemBase, kExtMemSize, UC_PROT_ALL), "map ext mem");
+    check_uc(uc_mem_map_ptr(uc_, kExtMemBase, kExtMemSize, UC_PROT_ALL, ext_ram_), "map ext mem");
     check_uc(uc_mem_map(uc_, kLfbBase, kLfbSize, UC_PROT_ALL), "map VESA LFB");
 
     VideoConfig vcfg;
@@ -94,11 +105,18 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     vcfg.frame_blend = config_.frame_blend;
     vcfg.vga_window_ptr = conv_ram_ + 0x000A0000;
     video_ = std::make_unique<VideoSystem>(uc_, vcfg);
-    input_ = std::make_unique<InputSystem>();
+
+    InputConfig icfg;
+    icfg.controls = config_.controls;
+    icfg.steering_deadzone = config_.steering_deadzone;
+    icfg.steering_sensitivity = config_.steering_sensitivity;
+    input_ = std::make_unique<InputSystem>(icfg);
+
     audio_ = std::make_unique<AudioSystem>(uc_, config_.headless || !config_.audio_enabled, conv_ram_);
     dpmi_ = std::make_unique<DpmiHle>(uc_, kGdtAddr, kConvHeapBase, kConvHeapEnd,
                                       kExtHeapBase, kExtHeapEnd);
-    dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_, config_.game_dir, kSelPsp);
+    dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_,
+                                    config_.game_dir, config_.mod_dir, kSelPsp);
     dpmi_->set_real_mode_int_handler([this](uint8_t intno, DpmiRmcs& rmcs) {
         return dos_->handle_rm_int(intno, rmcs);
     });
@@ -350,14 +368,14 @@ void Gp2Vm::run() {
                 break;
             }
             const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
-            // Use rock-solid synchronous 350k slices in menus, and switch to full-speed
-            // count=0 TCG block chaining during the 3D race!
+            // Use rock-solid synchronous 350k slices in menus & pause dialogs, and switch to
+            // full-speed count=0 TCG block chaining during active 3D racing!
             const bool want_fast = (!config_.headless && config_.max_instructions == 0 &&
-                                    hor_plus_verified_ && dos_ && dos_->in_race());
+                                    hor_plus_verified_ && dos_ && dos_->in_race() && !fast_mode_paused_);
             if (want_fast != fast_mode_) {
                 fast_mode_ = want_fast;
                 std::printf("[VM] %s\n", fast_mode_ ? "Enabled 3D race TCG block chaining"
-                                                    : "Switched to menu slice mode");
+                                                    : "Switched to menu/pause slice mode");
             }
             if (fast_mode_) {
                 next_yield_time_ = clock::now() + std::chrono::milliseconds(4);
@@ -389,6 +407,11 @@ void Gp2Vm::run() {
                             mask &= static_cast<uint8_t>(~(1u << (sc & 7u)));
                         } else {
                             mask |= static_cast<uint8_t>(1u << (sc & 7u));
+                            // Drop out of count=0 TCG chaining when Pause (P=0x19) or Esc (0x01)
+                            // is pressed so pause/quit dialogs never stall; auto-resumes in 3D!
+                            if (sc == 0x01 || sc == 0x19) {
+                                fast_mode_paused_ = true;
+                            }
                             if (mem_read8(uc_, kbd_base + 0x11) == 0xFF) {
                                 mem_write8(uc_, kbd_base + 0x12, 0xFF);
                                 mem_write8(uc_, kbd_base + 0x14, sc);
@@ -699,6 +722,10 @@ void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, 
 void Gp2Vm::on_code_yield(uc_engine* uc, uint64_t address, uint32_t size, void* user_data) {
     (void)address; (void)size;
     auto* vm = static_cast<Gp2Vm*>(user_data);
+    // Active 3D race timer loop reached -> safe to resume full-speed TCG chaining after unpause
+    if (vm->fast_mode_paused_) {
+        vm->fast_mode_paused_ = false;
+    }
     if (vm->fast_mode_ && (++vm->yield_check_ & 7u) == 0) {
         if (std::chrono::steady_clock::now() >= vm->next_yield_time_) {
             uc_emu_stop(uc);

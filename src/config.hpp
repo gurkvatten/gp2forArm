@@ -13,8 +13,15 @@ enum class AspectMode {
     Fill,
 };
 
+enum class ControlProfile {
+    Classic, // Original GP2 keys (A=gas, Z=brake, ,/.=steer, Space=shift up)
+    Arrows,  // Arrow keys (Up=gas, Down=brake, Left/Right=steer, Space=shift up)
+    Wasd,    // WASD (W=gas, S=brake, A/D=steer, Space=shift up, LShift=shift down)
+};
+
 struct AppConfig {
     std::filesystem::path game_dir = "Grand-Prix-II_DOS_EN_v10b";
+    std::filesystem::path mod_dir; // Optional non-destructive mod overlay directory
     int window_width = 1280;
     int window_height = 720;
     bool fullscreen = false;
@@ -22,6 +29,9 @@ struct AppConfig {
     bool audio_enabled = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;   // Optional 60 Hz temporal blending for smoother 25.6 FPS motion
+    ControlProfile controls = ControlProfile::Classic;
+    float steering_deadzone = 0.08f;   // 0.0 .. 0.5
+    float steering_sensitivity = 1.0f; // 0.3 .. 2.5
 };
 
 // Loads key=value pairs from gp2forArm.cfg if present; missing keys keep defaults.

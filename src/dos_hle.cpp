@@ -43,12 +43,13 @@ bool wildcard_match(const std::string& pattern, const std::string& text) {
 } // namespace
 
 DosHle::DosHle(uc_engine* uc, DpmiHle& dpmi, VideoSystem& video, InputSystem& input,
-               std::filesystem::path game_dir, uint16_t psp_selector)
+               std::filesystem::path game_dir, std::filesystem::path mod_dir, uint16_t psp_selector)
     : uc_(uc),
       dpmi_(dpmi),
       video_(video),
       input_(input),
       game_dir_(std::move(game_dir)),
+      mod_dir_(std::move(mod_dir)),
       psp_selector_(psp_selector) {}
 
 DosHle::~DosHle() {
@@ -57,28 +58,26 @@ DosHle::~DosHle() {
     }
 }
 
-std::filesystem::path DosHle::resolve_dos_path(const std::string& dos_path) const {
+std::filesystem::path DosHle::resolve_in_root(const std::filesystem::path& root,
+                                              const std::string& dos_path) const {
     std::string p = dos_path;
-    // Strip drive prefix (e.g. "C:")
     if (p.size() >= 2 && p[1] == ':') {
         p = p.substr(2);
     }
-    // Convert backslashes to slashes
     std::replace(p.begin(), p.end(), '\\', '/');
 
-    // Strip leading slashes or "/GP2/" virtual root
     while (!p.empty() && p.front() == '/') p.erase(p.begin());
     if (to_lower(p).rfind("gp2/", 0) == 0) {
         p = p.substr(4);
     }
 
-    std::filesystem::path cur = game_dir_;
+    std::filesystem::path cur = root;
     if (!current_dir_.empty() && dos_path.find(':') == std::string::npos &&
         (dos_path.empty() || (dos_path[0] != '\\' && dos_path[0] != '/'))) {
         cur /= current_dir_;
     }
 
-    // Resolve each component case-insensitively
+    std::error_code ec;
     size_t start = 0;
     while (start < p.size()) {
         size_t slash = p.find('/', start);
@@ -86,19 +85,19 @@ std::filesystem::path DosHle::resolve_dos_path(const std::string& dos_path) cons
         start = (slash == std::string::npos) ? p.size() : slash + 1;
         if (comp.empty() || comp == ".") continue;
         if (comp == "..") {
-            if (cur != game_dir_) cur = cur.parent_path();
+            if (cur != root) cur = cur.parent_path();
             continue;
         }
 
         std::filesystem::path direct = cur / comp;
-        if (std::filesystem::exists(direct)) {
+        if (std::filesystem::exists(direct, ec)) {
             cur = direct;
             continue;
         }
         bool matched = false;
-        if (std::filesystem::is_directory(cur)) {
+        if (std::filesystem::is_directory(cur, ec)) {
             const std::string target = to_lower(comp);
-            for (const auto& entry : std::filesystem::directory_iterator(cur)) {
+            for (const auto& entry : std::filesystem::directory_iterator(cur, ec)) {
                 if (to_lower(entry.path().filename().string()) == target) {
                     cur = entry.path();
                     matched = true;
@@ -111,6 +110,19 @@ std::filesystem::path DosHle::resolve_dos_path(const std::string& dos_path) cons
         }
     }
     return cur;
+}
+
+std::filesystem::path DosHle::resolve_dos_path(const std::string& dos_path, bool for_write) const {
+    if (!for_write && !mod_dir_.empty()) {
+        std::error_code ec;
+        std::filesystem::path mod_candidate = resolve_in_root(mod_dir_, dos_path);
+        if (std::filesystem::exists(mod_candidate, ec) &&
+            std::filesystem::is_regular_file(mod_candidate, ec)) {
+            std::printf("[MOD] Override '%s' -> %s\n", dos_path.c_str(), mod_candidate.c_str());
+            return mod_candidate;
+        }
+    }
+    return resolve_in_root(game_dir_, dos_path);
 }
 
 bool DosHle::handle_int21() {
@@ -213,7 +225,7 @@ bool DosHle::handle_int21() {
         }
         case 0x3C: { // Create or truncate file (DS:EDX = path, CX = attr)
             std::string dos_path = mem_read_cstr(uc_, ds_base + edx);
-            std::filesystem::path host_path = resolve_dos_path(dos_path);
+            std::filesystem::path host_path = resolve_dos_path(dos_path, /*for_write=*/true);
             std::FILE* fp = std::fopen(host_path.c_str(), "w+b");
             if (!fp) {
                 std::printf("[DOS CREATE FAIL] '%s' -> '%s'\n", dos_path.c_str(), host_path.c_str());
@@ -230,8 +242,8 @@ bool DosHle::handle_int21() {
         }
         case 0x3D: { // Open existing file (DS:EDX = path, AL = access mode)
             std::string dos_path = mem_read_cstr(uc_, ds_base + edx);
-            std::filesystem::path host_path = resolve_dos_path(dos_path);
             const uint8_t mode_bits = al & 0x03;
+            std::filesystem::path host_path = resolve_dos_path(dos_path, /*for_write=*/mode_bits != 0);
             const char* fmode = (mode_bits == 0) ? "rb" : "r+b";
             std::FILE* fp = std::fopen(host_path.c_str(), fmode);
             if (!fp && mode_bits != 0) {

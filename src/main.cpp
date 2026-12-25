@@ -99,12 +99,16 @@ int main(int argc, char** argv) {
 
         gp2::VmConfig cfg;
         cfg.game_dir = app_cfg.game_dir;
+        cfg.mod_dir = app_cfg.mod_dir;
         cfg.window_width = app_cfg.window_width;
         cfg.window_height = app_cfg.window_height;
         cfg.fullscreen = app_cfg.fullscreen;
         cfg.linear_filter = app_cfg.linear_filter;
         cfg.aspect_mode = app_cfg.aspect_mode;
         cfg.frame_blend = app_cfg.frame_blend;
+        cfg.controls = app_cfg.controls;
+        cfg.steering_deadzone = app_cfg.steering_deadzone;
+        cfg.steering_sensitivity = app_cfg.steering_sensitivity;
         cfg.audio_enabled = app_cfg.audio_enabled;
 
         for (int i = 1; i < argc; ++i) {
@@ -116,6 +120,13 @@ int main(int argc, char** argv) {
                 cfg.audio_enabled = false;
             } else if (std::strcmp(argv[i], "--trace-io") == 0) {
                 cfg.trace_io = true;
+            } else if (std::strcmp(argv[i], "--mod-dir") == 0 && i + 1 < argc) {
+                cfg.mod_dir = argv[++i];
+            } else if (std::strcmp(argv[i], "--controls") == 0 && i + 1 < argc) {
+                const char* prof = argv[++i];
+                if (std::strcmp(prof, "arrows") == 0) cfg.controls = gp2::ControlProfile::Arrows;
+                else if (std::strcmp(prof, "wasd") == 0) cfg.controls = gp2::ControlProfile::Wasd;
+                else cfg.controls = gp2::ControlProfile::Classic;
             } else if (std::strcmp(argv[i], "--max-insns") == 0 && i + 1 < argc) {
                 cfg.max_instructions = std::strtoull(argv[++i], nullptr, 10);
             } else if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {

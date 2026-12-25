@@ -1,11 +1,19 @@
 #pragma once
 
+#include "config.hpp"
+
 #include <cstdint>
 #include <deque>
 #include <mutex>
 #include <SDL.h>
 
 namespace gp2 {
+
+struct InputConfig {
+    ControlProfile controls = ControlProfile::Classic;
+    float steering_deadzone = 0.08f;
+    float steering_sensitivity = 1.0f;
+};
 
 struct KeyEvent {
     uint8_t scancode = 0; // XT Set 1 scancode (with bit 7 set for key-up)
@@ -37,7 +45,7 @@ struct HostActions {
 
 class InputSystem {
 public:
-    InputSystem();
+    explicit InputSystem(InputConfig cfg = {});
     ~InputSystem();
 
     // Polls SDL2 events; returns host actions (quit, fullscreen, aspect ratio, frame blend).
@@ -72,9 +80,10 @@ public:
     void consume_mickeys(int16_t& dx, int16_t& dy);
 
 private:
-    static uint8_t sdl_to_xt_scancode(SDL_Scancode sc);
+    uint8_t sdl_to_xt_scancode(SDL_Scancode sc) const;
     static uint8_t sdl_to_ascii(SDL_Keycode sym);
 
+    InputConfig cfg_{};
     mutable std::mutex mtx_;
     std::deque<uint8_t> scancode_queue_;
     std::deque<uint16_t> bios_key_queue_; // (scancode << 8) | ascii

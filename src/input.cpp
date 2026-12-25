@@ -1,11 +1,12 @@
 #include "input.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace gp2 {
 
-InputSystem::InputSystem() {
+InputSystem::InputSystem(InputConfig cfg) : cfg_(cfg) {
     if (SDL_WasInit(SDL_INIT_VIDEO) != 0) {
         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
         for (int i = 0; i < SDL_NumJoysticks(); ++i) {
@@ -35,8 +36,18 @@ void InputSystem::gameport_trigger() {
         gp_axis_countdown_[2] = gp_axis_countdown_[3] = 0;
         return;
     }
-    // Map Left Stick X (-32768..32767) -> Axis 0 (steering)
-    int lx = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX);
+    // Map Left Stick X (-32768..32767) with configurable deadzone & sensitivity -> Axis 0 (steering)
+    float fx = static_cast<float>(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX)) / 32767.0f;
+    const float dz = cfg_.steering_deadzone;
+    if (std::fabs(fx) < dz) {
+        fx = 0.0f;
+    } else {
+        const float sign = (fx < 0.0f) ? -1.0f : 1.0f;
+        const float mag = (std::fabs(fx) - dz) / std::max(1.0f - dz, 0.01f);
+        fx = std::clamp(sign * mag * cfg_.steering_sensitivity, -1.0f, 1.0f);
+    }
+    const int lx = static_cast<int>(fx * 32767.0f);
+
     // Map Triggers (RT - LT) or Left Stick Y -> Axis 1 (throttle/brake)
     int rt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
     int lt = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
@@ -77,7 +88,26 @@ uint8_t InputSystem::gameport_read() {
     return static_cast<uint8_t>(((~gp_buttons_ & 0x0Fu) << 4) | axis_bits);
 }
 
-uint8_t InputSystem::sdl_to_xt_scancode(SDL_Scancode sc) {
+uint8_t InputSystem::sdl_to_xt_scancode(SDL_Scancode sc) const {
+    // Remap modern driving profiles directly onto GP2's default race keys (A/Z/,/.)
+    if (cfg_.controls == ControlProfile::Arrows) {
+        switch (sc) {
+            case SDL_SCANCODE_UP:    return 0x1E; // A (Accelerate)
+            case SDL_SCANCODE_DOWN:  return 0x2C; // Z (Brake)
+            case SDL_SCANCODE_LEFT:  return 0x33; // , (Steer Left)
+            case SDL_SCANCODE_RIGHT: return 0x34; // . (Steer Right)
+            default: break;
+        }
+    } else if (cfg_.controls == ControlProfile::Wasd) {
+        switch (sc) {
+            case SDL_SCANCODE_W: return 0x1E; // A (Accelerate)
+            case SDL_SCANCODE_S: return 0x2C; // Z (Brake)
+            case SDL_SCANCODE_A: return 0x33; // , (Steer Left)
+            case SDL_SCANCODE_D: return 0x34; // . (Steer Right)
+            default: break;
+        }
+    }
+
     switch (sc) {
         case SDL_SCANCODE_ESCAPE: return 0x01;
         case SDL_SCANCODE_1: return 0x02;

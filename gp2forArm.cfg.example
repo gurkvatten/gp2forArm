@@ -1,8 +1,12 @@
 # gp2forArm configuration file
-# Copy this file to gp2forArm.cfg and adjust to your Grand Prix 2 installation.
+# Copy this file to gp2forArm.cfg (or ~/Library/Application Support/gp2forArm/gp2forArm.cfg)
+# and adjust to your Grand Prix 2 installation.
 
 # Path to your legal Grand Prix 2 installation folder (containing GP2.EXE)
 gp2_dir = Grand-Prix-II_DOS_EN_v10b
+
+# Optional non-destructive mod overlay folder (checked before gp2_dir for carsets, tracks, sounds)
+# mod_dir = /path/to/my_1998_mod
 
 # Window dimensions (when fullscreen = false)
 window_width = 1280
@@ -19,6 +23,13 @@ linear_filter = true
 
 # Temporal 60 Hz frame blending for smoother 25.6 FPS motion (toggle anytime with F8)
 frame_blend = false
+
+# Keyboard driving profile: classic (A/Z/,/.), arrows (Up/Down/Left/Right), or wasd (W/S/A/D)
+controls = classic
+
+# Gamepad / steering wheel tuning (for SDL2 GameController mapped to PC Gameport)
+steering_deadzone = 0.08
+steering_sensitivity = 1.0
 
 # Enable Sound Blaster Pro audio via SDL2
 audio_enabled = true

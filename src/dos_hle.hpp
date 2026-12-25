@@ -17,7 +17,7 @@ namespace gp2 {
 class DosHle {
 public:
     DosHle(uc_engine* uc, DpmiHle& dpmi, VideoSystem& video, InputSystem& input,
-           std::filesystem::path game_dir, uint16_t psp_selector);
+           std::filesystem::path game_dir, std::filesystem::path mod_dir, uint16_t psp_selector);
     ~DosHle();
 
     // Protected-mode software interrupts
@@ -36,7 +36,10 @@ public:
     bool in_race() const { return in_race_; }
 
 private:
-    std::filesystem::path resolve_dos_path(const std::string& dos_path) const;
+    std::filesystem::path resolve_in_root(const std::filesystem::path& root,
+                                          const std::string& dos_path) const;
+    std::filesystem::path resolve_dos_path(const std::string& dos_path,
+                                           bool for_write = false) const;
 
     struct FindState {
         std::vector<std::filesystem::directory_entry> entries;
@@ -49,6 +52,7 @@ private:
     VideoSystem& video_;
     InputSystem& input_;
     std::filesystem::path game_dir_;
+    std::filesystem::path mod_dir_;
     uint16_t psp_selector_ = 0;
 
     std::unordered_map<uint16_t, std::FILE*> files_;

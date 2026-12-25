@@ -54,6 +54,8 @@ AppConfig load_app_config(const std::filesystem::path& cfg_path) {
 
         if (key == "gp2_dir" && !val.empty()) {
             cfg.game_dir = val;
+        } else if (key == "mod_dir" && !val.empty()) {
+            cfg.mod_dir = val;
         } else if (key == "window_width") {
             cfg.window_width = std::clamp(std::atoi(val.c_str()), 320, 3840);
         } else if (key == "window_height") {
@@ -72,6 +74,15 @@ AppConfig load_app_config(const std::filesystem::path& cfg_path) {
             else cfg.aspect_mode = AspectMode::Native4x3;
         } else if (key == "frame_blend") {
             cfg.frame_blend = parse_bool(val);
+        } else if (key == "controls") {
+            const std::string v = to_lower(val);
+            if (v == "arrows") cfg.controls = ControlProfile::Arrows;
+            else if (v == "wasd") cfg.controls = ControlProfile::Wasd;
+            else cfg.controls = ControlProfile::Classic;
+        } else if (key == "steering_deadzone") {
+            cfg.steering_deadzone = std::clamp(std::strtof(val.c_str(), nullptr), 0.0f, 0.5f);
+        } else if (key == "steering_sensitivity") {
+            cfg.steering_sensitivity = std::clamp(std::strtof(val.c_str(), nullptr), 0.3f, 2.5f);
         }
     }
 

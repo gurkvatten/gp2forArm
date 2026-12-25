@@ -19,6 +19,7 @@ namespace gp2 {
 
 struct VmConfig {
     std::filesystem::path game_dir;
+    std::filesystem::path mod_dir;
     uint64_t max_instructions = 0; // 0 = run interactively until quit/exit
     bool headless = false;
     bool trace_io = false;
@@ -28,6 +29,9 @@ struct VmConfig {
     bool linear_filter = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
+    ControlProfile controls = ControlProfile::Classic;
+    float steering_deadzone = 0.08f;
+    float steering_sensitivity = 1.0f;
     bool audio_enabled = true;
     std::string dump_frame_path;   // Optional: save final frame as PPM
 };
@@ -87,6 +91,7 @@ private:
     VmConfig config_;
     uc_engine* uc_ = nullptr;
     uint8_t* conv_ram_ = nullptr; // Page-aligned 1 MB host backing for 0x00000000..0x000FFFFF
+    uint8_t* ext_ram_ = nullptr;  // Page-aligned 32 MB host backing for 0x00200000..0x021FFFFF
     std::unique_ptr<VideoSystem> video_;
     std::unique_ptr<InputSystem> input_;
     std::unique_ptr<AudioSystem> audio_;
@@ -114,7 +119,7 @@ private:
     uint8_t port61_val_ = 0;
     std::chrono::steady_clock::time_point pit2_start_time_{};
 
-    // GP2 v1.0b Hor+ 3D Widescreen FOV patch state (Obj 3 offsets 0xa6d8 / 0xa6e4 / 0xa6ec)
+    // GP2 v1.0b Hor+ 3D Widescreen hook state
     uint32_t obj1_base_ = 0;
     uint32_t obj3_base_ = 0;
     bool hor_plus_verified_ = false;
@@ -122,6 +127,7 @@ private:
 
     // Same-thread synchronous yield for full-speed count=0 TCG block chaining
     bool fast_mode_ = false;
+    bool fast_mode_paused_ = false;
     uint32_t yield_check_ = 0;
     std::chrono::steady_clock::time_point next_yield_time_{};
 };
