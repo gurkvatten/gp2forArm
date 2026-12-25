@@ -31,13 +31,16 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Hardware/BIOS stubs (`INT 10h` VGA & VESA VBE 2.0 `4F00h–4F05h`, `INT 11h`/`12h`/`16h`/`1Ah`/`2Fh`/`33h`, BDA, VGA retrace port `0x3DA`, and periodic `INT 08h` timer IRQ injection)
 - [x] Verified boot: `GP2.EXE` passes initialization, loads `f1system.dat`, `sound\sound.cfg`, `sound\hmidrv.386`, `sound/sample.cat`, `f1gstate.sav`, and `bitmaps\f1pcsvga.bin`, enters VESA 640×480×8 (`0x0101`), and renders pixels to video memory
 
-### Milestone 3 — First Video Frame & Interactive Menus 🚧 *(Next)*
-- [ ] SDL2 window + banked VESA 640×480×8 & VGA Mode 13h framebuffer presentation
-- [ ] VGA DAC palette ports (`0x3C8`/`0x3C9`) and `INT 10h AX=1012h` palette block updates
-- [ ] Keyboard, mouse (`INT 33h`), and real-time PIT/timer (`INT 08h`) integration
+### Milestone 3 — First Video Frame, Interactive Menus & Playable 3D Race ✅
+- [x] SDL2 window + banked VESA 640×480×8 (`0x0101`) & VGA Mode 13h (`0x0013`) framebuffer presentation
+- [x] VGA DAC palette ports (`0x3C7`/`0x3C8`/`0x3C9`) and `INT 10h AX=1010h/1012h` palette updates
+- [x] Mouse HLE (`INT 33h AX=000Ch` protected-mode far callback + relative capture with `Cmd+G`/`F12`), keyboard HLE (`INT 15h AH=4Fh` bitmask + `INT 16h`), and PC gameport (`0x0201`) idle state
+- [x] Verified end-to-end playable menus and 3D driving on track on Apple Silicon
 
-### Milestone 4 — Audio, Controllers & x86GP2 Features 📋
-- [ ] Audio subsystem (Sound Blaster / Miles/AIL HLE via SDL2 audio)
+### Milestone 4 — Performance, Graphics Fixes, Audio & x86GP2 Features 🚧 *(Next)*
+- [ ] Performance tuning (CPU slice/timing optimization, frame pacing, `-O3` Release profiling to eliminate slowdowns)
+- [ ] Fix 3D race rendering/graphics glitches (VGA/SVGA timing, planar/banked edge cases)
+- [ ] Audio subsystem (Sound Blaster / HMI `hmidrv.386` HLE via SDL2 audio)
 - [ ] Native macOS GameController / steering wheel & pedal support
 - [ ] Engine hooks for higher frame rates, widescreen resolutions, and mod support
 

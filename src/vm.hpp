@@ -2,19 +2,24 @@
 
 #include "dos_hle.hpp"
 #include "dpmi_hle.hpp"
+#include "input.hpp"
 #include "le_loader.hpp"
+#include "video.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <unicorn/unicorn.h>
 
 namespace gp2 {
 
 struct VmConfig {
     std::filesystem::path game_dir;
-    uint64_t max_instructions = 50000000;
+    uint64_t max_instructions = 0; // 0 = run interactively until quit/exit
+    bool headless = false;
     bool trace_io = false;
+    std::string dump_frame_path;   // Optional: save final frame as PPM
 };
 
 class Gp2Vm {
@@ -32,7 +37,8 @@ public:
 private:
     void setup_memory_and_gdt(const LeImage& image);
     void setup_psp_and_env();
-    void inject_timer_irq();
+    void inject_irq(uint8_t intno);
+    void dispatch_mouse_callback(const MouseEvent& ev);
 
     static void on_interrupt(uc_engine* uc, uint32_t intno, void* user_data);
     static uint32_t on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data);
@@ -51,6 +57,7 @@ private:
     static constexpr uint32_t kGdtSize       = 0x00010000; // 64 KB
     static constexpr uint32_t kIretStubAddr  = 0x00110000;
     static constexpr uint32_t kInt08StubAddr = 0x00110010;
+    static constexpr uint32_t kMouseRetAddr  = 0x00110020;
     static constexpr uint32_t kExtMemBase    = 0x00200000;
     static constexpr uint32_t kExtMemSize    = 0x02000000; // 32 MB
     static constexpr uint32_t kExtHeapBase   = 0x00800000; // Above LE objects
@@ -67,6 +74,8 @@ private:
 
     VmConfig config_;
     uc_engine* uc_ = nullptr;
+    std::unique_ptr<VideoSystem> video_;
+    std::unique_ptr<InputSystem> input_;
     std::unique_ptr<DpmiHle> dpmi_;
     std::unique_ptr<DosHle> dos_;
 
@@ -74,6 +83,7 @@ private:
     uint32_t initial_esp_ = 0;
     uint64_t interrupt_count_ = 0;
     uint32_t vga_retrace_toggle_ = 0;
+    bool stopped_unhandled_ = false;
 };
 
 } // namespace gp2

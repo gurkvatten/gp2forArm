@@ -1,6 +1,8 @@
 #pragma once
 
 #include "dpmi_hle.hpp"
+#include "input.hpp"
+#include "video.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +16,8 @@ namespace gp2 {
 
 class DosHle {
 public:
-    DosHle(uc_engine* uc, DpmiHle& dpmi, std::filesystem::path game_dir, uint16_t psp_selector);
+    DosHle(uc_engine* uc, DpmiHle& dpmi, VideoSystem& video, InputSystem& input,
+           std::filesystem::path game_dir, uint16_t psp_selector);
     ~DosHle();
 
     // Protected-mode software interrupts
@@ -42,6 +45,8 @@ private:
 
     uc_engine* uc_ = nullptr;
     DpmiHle& dpmi_;
+    VideoSystem& video_;
+    InputSystem& input_;
     std::filesystem::path game_dir_;
     uint16_t psp_selector_ = 0;
 
@@ -53,9 +58,6 @@ private:
 
     uint8_t current_drive_ = 2; // C:
     std::string current_dir_;   // Relative to game_dir_ (empty = root)
-    uint8_t video_mode_ = 0x03; // 80x25 text
-    uint16_t vesa_mode_ = 0x0003;
-    uint16_t vesa_bank_ = 0;
 
     bool exited_ = false;
     uint8_t exit_code_ = 0;

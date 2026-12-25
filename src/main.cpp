@@ -2,22 +2,38 @@
 #include "vm.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 
 int main(int argc, char** argv) {
     try {
-        std::filesystem::path game_dir =
-            (argc > 1) ? std::filesystem::path(argv[1])
-                       : std::filesystem::path("Grand-Prix-II_DOS_EN_v10b");
+        gp2::VmConfig cfg;
+        cfg.game_dir = "Grand-Prix-II_DOS_EN_v10b";
 
-        std::filesystem::path exe_path = game_dir / "GP2.EXE";
+        for (int i = 1; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--headless") == 0) {
+                cfg.headless = true;
+            } else if (std::strcmp(argv[i], "--trace-io") == 0) {
+                cfg.trace_io = true;
+            } else if (std::strcmp(argv[i], "--max-insns") == 0 && i + 1 < argc) {
+                cfg.max_instructions = std::strtoull(argv[++i], nullptr, 10);
+            } else if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) {
+                cfg.dump_frame_path = argv[++i];
+            } else if (argv[i][0] != '-') {
+                cfg.game_dir = argv[i];
+            }
+        }
+
+        std::filesystem::path exe_path = cfg.game_dir / "GP2.EXE";
         if (!std::filesystem::exists(exe_path)) {
-            exe_path = game_dir / "gp2.exe";
+            exe_path = cfg.game_dir / "gp2.exe";
         }
         if (!std::filesystem::exists(exe_path)) {
-            std::fprintf(stderr, "Error: Could not find GP2.EXE in '%s'\n", game_dir.c_str());
-            std::fprintf(stderr, "Usage: %s [path/to/gp2/directory]\n", argv[0]);
+            std::fprintf(stderr, "Error: Could not find GP2.EXE in '%s'\n", cfg.game_dir.c_str());
+            std::fprintf(stderr, "Usage: %s [path/to/gp2/dir] [--headless] [--max-insns N] [--dump-frame out.ppm]\n",
+                         argv[0]);
             return 1;
         }
 
@@ -27,21 +43,7 @@ int main(int argc, char** argv) {
         std::printf("[LE] Header @ 0x%x | Pages: %u (%u B) | Relocations applied: %u\n",
                     image.le_header_offset, image.num_pages, image.page_size,
                     image.relocations_applied);
-        for (const auto& obj : image.objects) {
-            std::printf("  Obj %u: load=0x%08x (orig=0x%08x) size=0x%08x sel=0x%04x %s%s%s %s\n",
-                        obj.index, obj.load_base, obj.orig_base, obj.virtual_size, obj.selector,
-                        obj.is_readable() ? "R" : "-",
-                        obj.is_writable() ? "W" : "-",
-                        obj.is_executable() ? "X" : "-",
-                        obj.is_32bit() ? "32-bit" : "16-bit");
-        }
-        std::printf("[LE] Entry: obj %u : 0x%08x -> 0x%08x\n",
-                    image.eip_object, image.eip_offset, image.entry_eip());
-        std::printf("[LE] Stack: obj %u : 0x%08x -> 0x%08x\n",
-                    image.esp_object, image.esp_offset, image.initial_esp());
 
-        gp2::VmConfig cfg;
-        cfg.game_dir = game_dir;
         gp2::Gp2Vm vm(cfg);
         vm.load_image(image);
         vm.run();

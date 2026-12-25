@@ -15,6 +15,8 @@ add_executable(gp2forArm
     src/vm.cpp
     src/dpmi_hle.cpp
     src/dos_hle.cpp
+    src/video.cpp
+    src/input.cpp
 )
 
 target_include_directories(gp2forArm PRIVATE src)

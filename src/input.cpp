@@ -1,0 +1,236 @@
+#include "input.hpp"
+
+#include <algorithm>
+
+namespace gp2 {
+
+uint8_t InputSystem::sdl_to_xt_scancode(SDL_Scancode sc) {
+    switch (sc) {
+        case SDL_SCANCODE_ESCAPE: return 0x01;
+        case SDL_SCANCODE_1: return 0x02;
+        case SDL_SCANCODE_2: return 0x03;
+        case SDL_SCANCODE_3: return 0x04;
+        case SDL_SCANCODE_4: return 0x05;
+        case SDL_SCANCODE_5: return 0x06;
+        case SDL_SCANCODE_6: return 0x07;
+        case SDL_SCANCODE_7: return 0x08;
+        case SDL_SCANCODE_8: return 0x09;
+        case SDL_SCANCODE_9: return 0x0A;
+        case SDL_SCANCODE_0: return 0x0B;
+        case SDL_SCANCODE_MINUS: return 0x0C;
+        case SDL_SCANCODE_EQUALS: return 0x0D;
+        case SDL_SCANCODE_BACKSPACE: return 0x0E;
+        case SDL_SCANCODE_TAB: return 0x0F;
+        case SDL_SCANCODE_Q: return 0x10;
+        case SDL_SCANCODE_W: return 0x11;
+        case SDL_SCANCODE_E: return 0x12;
+        case SDL_SCANCODE_R: return 0x13;
+        case SDL_SCANCODE_T: return 0x14;
+        case SDL_SCANCODE_Y: return 0x15;
+        case SDL_SCANCODE_U: return 0x16;
+        case SDL_SCANCODE_I: return 0x17;
+        case SDL_SCANCODE_O: return 0x18;
+        case SDL_SCANCODE_P: return 0x19;
+        case SDL_SCANCODE_RETURN: return 0x1C;
+        case SDL_SCANCODE_LCTRL:
+        case SDL_SCANCODE_RCTRL: return 0x1D;
+        case SDL_SCANCODE_A: return 0x1E;
+        case SDL_SCANCODE_S: return 0x1F;
+        case SDL_SCANCODE_D: return 0x20;
+        case SDL_SCANCODE_F: return 0x21;
+        case SDL_SCANCODE_G: return 0x22;
+        case SDL_SCANCODE_H: return 0x23;
+        case SDL_SCANCODE_J: return 0x24;
+        case SDL_SCANCODE_K: return 0x25;
+        case SDL_SCANCODE_L: return 0x26;
+        case SDL_SCANCODE_LSHIFT: return 0x2A;
+        case SDL_SCANCODE_Z: return 0x2C;
+        case SDL_SCANCODE_X: return 0x2D;
+        case SDL_SCANCODE_C: return 0x2E;
+        case SDL_SCANCODE_V: return 0x2F;
+        case SDL_SCANCODE_B: return 0x30;
+        case SDL_SCANCODE_N: return 0x31;
+        case SDL_SCANCODE_M: return 0x32;
+        case SDL_SCANCODE_COMMA: return 0x33;
+        case SDL_SCANCODE_PERIOD: return 0x34;
+        case SDL_SCANCODE_RSHIFT: return 0x36;
+        case SDL_SCANCODE_LALT:
+        case SDL_SCANCODE_RALT: return 0x38;
+        case SDL_SCANCODE_SPACE: return 0x39;
+        case SDL_SCANCODE_F1: return 0x3B;
+        case SDL_SCANCODE_F2: return 0x3C;
+        case SDL_SCANCODE_F3: return 0x3D;
+        case SDL_SCANCODE_F4: return 0x3E;
+        case SDL_SCANCODE_F5: return 0x3F;
+        case SDL_SCANCODE_F6: return 0x40;
+        case SDL_SCANCODE_F7: return 0x41;
+        case SDL_SCANCODE_F8: return 0x42;
+        case SDL_SCANCODE_F9: return 0x43;
+        case SDL_SCANCODE_F10: return 0x44;
+        case SDL_SCANCODE_UP: return 0x48;
+        case SDL_SCANCODE_PAGEUP: return 0x49;
+        case SDL_SCANCODE_LEFT: return 0x4B;
+        case SDL_SCANCODE_RIGHT: return 0x4D;
+        case SDL_SCANCODE_DOWN: return 0x50;
+        case SDL_SCANCODE_PAGEDOWN: return 0x51;
+        default: return 0;
+    }
+}
+
+uint8_t InputSystem::sdl_to_ascii(SDL_Keycode sym) {
+    if (sym >= 0x20 && sym <= 0x7E) return static_cast<uint8_t>(sym);
+    if (sym == SDLK_RETURN) return 0x0D;
+    if (sym == SDLK_ESCAPE) return 0x1B;
+    if (sym == SDLK_BACKSPACE) return 0x08;
+    if (sym == SDLK_TAB) return 0x09;
+    return 0;
+}
+
+bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        switch (ev.type) {
+            case SDL_QUIT:
+                return false;
+            case SDL_KEYDOWN:
+            case SDL_KEYUP: {
+                if (ev.type == SDL_KEYDOWN && (ev.key.keysym.mod & KMOD_GUI) &&
+                    ev.key.keysym.sym == SDLK_q) {
+                    return false;
+                }
+                if (ev.type == SDL_KEYDOWN &&
+                    (ev.key.keysym.sym == SDLK_F12 ||
+                     ((ev.key.keysym.mod & KMOD_GUI) && ev.key.keysym.sym == SDLK_g))) {
+                    SDL_SetRelativeMouseMode(SDL_GetRelativeMouseMode() ? SDL_FALSE : SDL_TRUE);
+                    break;
+                }
+                uint8_t xt = sdl_to_xt_scancode(ev.key.keysym.scancode);
+                if (xt != 0) {
+                    uint8_t code = (ev.type == SDL_KEYDOWN) ? xt : static_cast<uint8_t>(xt | 0x80);
+                    scancode_queue_.push_back(code);
+                    last_scancode_ = code;
+                    if (ev.type == SDL_KEYDOWN) {
+                        uint8_t ascii = sdl_to_ascii(ev.key.keysym.sym);
+                        bios_key_queue_.push_back(static_cast<uint16_t>((xt << 8) | ascii));
+                    }
+                }
+                break;
+            }
+            case SDL_MOUSEMOTION: {
+                int nx = std::clamp(ev.motion.x, 0, static_cast<int>(screen_w) - 1);
+                int ny = std::clamp(ev.motion.y, 0, static_cast<int>(screen_h) - 1);
+                mickey_dx_ += ev.motion.xrel;
+                mickey_dy_ += ev.motion.yrel;
+                total_mickey_x_ += ev.motion.xrel;
+                total_mickey_y_ += ev.motion.yrel;
+                mouse_x_ = std::clamp(nx, mouse_min_x_, mouse_max_x_);
+                mouse_y_ = std::clamp(ny, mouse_min_y_, mouse_max_y_);
+                MouseEvent mov{
+                    0x0001u,
+                    mouse_buttons_,
+                    static_cast<int16_t>(mouse_x_),
+                    static_cast<int16_t>(mouse_y_),
+                    static_cast<int16_t>(total_mickey_x_),
+                    static_cast<int16_t>(total_mickey_y_),
+                };
+                if (!mouse_event_queue_.empty() && mouse_event_queue_.back().condition_mask == 0x0001u) {
+                    mouse_event_queue_.back() = mov;
+                } else {
+                    mouse_event_queue_.push_back(mov);
+                }
+                break;
+            }
+            case SDL_MOUSEBUTTONDOWN:
+            case SDL_MOUSEBUTTONUP: {
+                if (ev.type == SDL_MOUSEBUTTONDOWN && !SDL_GetRelativeMouseMode()) {
+                    SDL_SetRelativeMouseMode(SDL_TRUE);
+                }
+                uint16_t mask = 0;
+                uint16_t cond = 0;
+                const bool down = (ev.type == SDL_MOUSEBUTTONDOWN);
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    mask = 1u;
+                    cond = down ? 0x0002u : 0x0004u;
+                } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    mask = 2u;
+                    cond = down ? 0x0008u : 0x0010u;
+                } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                    mask = 4u;
+                    cond = down ? 0x0020u : 0x0040u;
+                }
+                if (down) mouse_buttons_ |= mask;
+                else mouse_buttons_ &= ~mask;
+                if (cond != 0) {
+                    mouse_event_queue_.push_back({
+                        cond,
+                        mouse_buttons_,
+                        static_cast<int16_t>(mouse_x_),
+                        static_cast<int16_t>(mouse_y_),
+                        static_cast<int16_t>(total_mickey_x_),
+                        static_cast<int16_t>(total_mickey_y_),
+                    });
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
+uint8_t InputSystem::peek_scancode() const {
+    return scancode_queue_.empty() ? last_scancode_ : scancode_queue_.front();
+}
+
+uint8_t InputSystem::pop_scancode() {
+    if (scancode_queue_.empty()) return last_scancode_;
+    uint8_t v = scancode_queue_.front();
+    scancode_queue_.pop_front();
+    last_scancode_ = v;
+    return v;
+}
+
+uint16_t InputSystem::peek_bios_key() const {
+    return bios_key_queue_.empty() ? 0 : bios_key_queue_.front();
+}
+
+uint16_t InputSystem::pop_bios_key() {
+    if (bios_key_queue_.empty()) return 0;
+    uint16_t v = bios_key_queue_.front();
+    bios_key_queue_.pop_front();
+    return v;
+}
+
+void InputSystem::set_mouse_bounds(int min_x, int max_x, int min_y, int max_y) {
+    mouse_min_x_ = min_x;
+    mouse_max_x_ = max_x;
+    mouse_min_y_ = min_y;
+    mouse_max_y_ = max_y;
+    mouse_x_ = std::clamp(mouse_x_, mouse_min_x_, mouse_max_x_);
+    mouse_y_ = std::clamp(mouse_y_, mouse_min_y_, mouse_max_y_);
+}
+
+void InputSystem::set_mouse_pos(int x, int y) {
+    mouse_x_ = std::clamp(x, mouse_min_x_, mouse_max_x_);
+    mouse_y_ = std::clamp(y, mouse_min_y_, mouse_max_y_);
+}
+
+void InputSystem::set_mouse_callback(uint16_t mask, uint16_t sel, uint32_t off) {
+    mouse_cb_ = {mask, sel, off};
+}
+
+MouseEvent InputSystem::pop_mouse_event() {
+    MouseEvent ev = mouse_event_queue_.front();
+    mouse_event_queue_.pop_front();
+    return ev;
+}
+
+void InputSystem::consume_mickeys(int16_t& dx, int16_t& dy) {
+    dx = static_cast<int16_t>(std::clamp(mickey_dx_, -32768, 32767));
+    dy = static_cast<int16_t>(std::clamp(mickey_dy_, -32768, 32767));
+    mickey_dx_ = 0;
+    mickey_dy_ = 0;
+}
+
+} // namespace gp2

@@ -67,7 +67,9 @@ public:
 
     // Interrupt vector accessors (shared with INT 21h AH=25h/35h)
     PmVector get_pm_vector(uint8_t intno) const { return pm_vectors_[intno]; }
-    void set_pm_vector(uint8_t intno, uint16_t sel, uint32_t off) { pm_vectors_[intno] = {sel, off}; }
+    void set_pm_vector(uint8_t intno, uint16_t sel, uint32_t off) {
+        pm_vectors_[intno] = {sel, off};
+    }
     RmVector get_rm_vector(uint8_t intno) const { return rm_vectors_[intno]; }
     void set_rm_vector(uint8_t intno, uint16_t seg, uint16_t off) { rm_vectors_[intno] = {seg, off}; }
 

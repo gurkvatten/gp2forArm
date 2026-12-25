@@ -42,9 +42,12 @@ bool wildcard_match(const std::string& pattern, const std::string& text) {
 
 } // namespace
 
-DosHle::DosHle(uc_engine* uc, DpmiHle& dpmi, std::filesystem::path game_dir, uint16_t psp_selector)
+DosHle::DosHle(uc_engine* uc, DpmiHle& dpmi, VideoSystem& video, InputSystem& input,
+               std::filesystem::path game_dir, uint16_t psp_selector)
     : uc_(uc),
       dpmi_(dpmi),
+      video_(video),
+      input_(input),
       game_dir_(std::move(game_dir)),
       psp_selector_(psp_selector) {}
 
@@ -140,7 +143,7 @@ bool DosHle::handle_int21() {
             return true;
         }
         case 0x0B: { // Check standard input status (AL=00h no char, FFh char available)
-            set_al(uc_, 0x00);
+            set_al(uc_, input_.has_bios_key() ? 0xFF : 0x00);
             return true;
         }
         case 0x0E: { // Select default drive (DL)
@@ -164,8 +167,8 @@ bool DosHle::handle_int21() {
             std::time_t now = std::time(nullptr);
             std::tm tm{};
             localtime_r(&now, &tm);
-            set_cx(uc_, static_cast<uint16_t>(tm.tm_year + 1900));
-            set_dx(uc_, static_cast<uint16_t>(((tm.tm_mon + 1) << 8) | tm.tm_mday));
+            reg_write32(uc_, UC_X86_REG_ECX, static_cast<uint32_t>(tm.tm_year + 1900));
+            reg_write32(uc_, UC_X86_REG_EDX, static_cast<uint32_t>(((tm.tm_mon + 1) << 8) | tm.tm_mday));
             set_al(uc_, static_cast<uint8_t>(tm.tm_wday));
             return true;
         }
@@ -173,8 +176,8 @@ bool DosHle::handle_int21() {
             std::time_t now = std::time(nullptr);
             std::tm tm{};
             localtime_r(&now, &tm);
-            set_cx(uc_, static_cast<uint16_t>((tm.tm_hour << 8) | tm.tm_min));
-            set_dx(uc_, static_cast<uint16_t>((tm.tm_sec << 8) | 0));
+            reg_write32(uc_, UC_X86_REG_ECX, static_cast<uint32_t>((tm.tm_hour << 8) | tm.tm_min));
+            reg_write32(uc_, UC_X86_REG_EDX, static_cast<uint32_t>(tm.tm_sec << 8));
             return true;
         }
         case 0x2F: { // Get DTA address -> ES:EBX
@@ -439,21 +442,37 @@ bool DosHle::handle_int10() {
     const uint8_t ah = static_cast<uint8_t>((ax >> 8) & 0xFF);
     const uint8_t al = static_cast<uint8_t>(ax & 0xFF);
     const uint16_t bx = reg_read16(uc_, UC_X86_REG_EBX);
+    const uint16_t cx = reg_read16(uc_, UC_X86_REG_ECX);
     const uint16_t dx = reg_read16(uc_, UC_X86_REG_EDX);
 
     if (ah == 0x00) { // Set video mode
-        video_mode_ = al & 0x7F;
-        vesa_mode_ = video_mode_;
-        std::printf("[VGA] Set video mode 0x%02x\n", video_mode_);
+        video_.set_vga_mode(al);
         return true;
     }
     if (ah == 0x0F) { // Get current video mode
-        set_ax(uc_, static_cast<uint16_t>((80 << 8) | video_mode_));
+        set_ax(uc_, static_cast<uint16_t>((80 << 8) | video_.vga_mode()));
         set_bx(uc_, 0);
         return true;
     }
-    if (ah == 0x10 && (al == 0x02 || al == 0x12 || al == 0x10)) {
-        // Set EGA/VGA palette registers / DAC color block (handled in Milestone 3)
+    if (ax == 0x1002) { // Set all EGA palette registers + overscan (no-op in 256-color)
+        return true;
+    }
+    if (ax == 0x1010) { // Set individual DAC register (BX=reg, DH=R, CH=G, CL=B)
+        video_.set_palette_entry_6bit(static_cast<uint8_t>(bx & 0xFF),
+                                      static_cast<uint8_t>((dx >> 8) & 0x3F),
+                                      static_cast<uint8_t>((cx >> 8) & 0x3F),
+                                      static_cast<uint8_t>(cx & 0x3F));
+        return true;
+    }
+    if (ax == 0x1012) { // Set block of DAC registers (BX=first, CX=count, ES:EDX=table)
+        const uint16_t es = reg_read16(uc_, UC_X86_REG_ES);
+        const uint32_t edx = reg_read32(uc_, UC_X86_REG_EDX);
+        const uint32_t base = dpmi_.selector_base(es) + edx;
+        for (uint16_t i = 0; i < cx && (bx + i) < 256; ++i) {
+            uint8_t rgb[3]{};
+            uc_mem_read(uc_, base + i * 3u, rgb, 3);
+            video_.set_palette_entry_6bit(static_cast<uint8_t>(bx + i), rgb[0], rgb[1], rgb[2]);
+        }
         return true;
     }
     if (ah == 0x1A && al == 0x00) { // Get display combination code -> VGA color
@@ -462,22 +481,20 @@ bool DosHle::handle_int10() {
         return true;
     }
     if (ax == 0x4F02) { // VESA Set SuperVGA Video Mode
-        vesa_mode_ = bx & 0x7FFF;
-        vesa_bank_ = 0;
-        std::printf("[VESA] Set VBE mode 0x%04x\n", vesa_mode_);
+        video_.set_vesa_mode(bx);
         set_ax(uc_, 0x004F);
         return true;
     }
     if (ax == 0x4F03) { // VESA Get Current Video Mode
-        set_bx(uc_, vesa_mode_);
+        set_bx(uc_, video_.vesa_mode());
         set_ax(uc_, 0x004F);
         return true;
     }
     if (ax == 0x4F05) { // VESA CPU Video Memory Window Control (bank switch)
         if ((bx >> 8) == 0) {
-            vesa_bank_ = dx;
+            video_.set_vesa_bank(dx);
         } else {
-            set_dx(uc_, vesa_bank_);
+            set_dx(uc_, video_.vesa_bank());
         }
         set_ax(uc_, 0x004F);
         return true;
@@ -488,9 +505,18 @@ bool DosHle::handle_int10() {
 
 bool DosHle::handle_int16() {
     const uint8_t ah = static_cast<uint8_t>((reg_read32(uc_, UC_X86_REG_EAX) >> 8) & 0xFF);
-    if (ah == 0x01 || ah == 0x11) { // Check keystroke -> ZF=1 (no key)
+    if (ah == 0x00 || ah == 0x10) { // Read keystroke
+        set_ax(uc_, input_.pop_bios_key());
+        return true;
+    }
+    if (ah == 0x01 || ah == 0x11) { // Check keystroke -> ZF=1 if none, ZF=0 + AX=key if ready
         uint32_t eflags = reg_read32(uc_, UC_X86_REG_EFLAGS);
-        eflags |= (1u << 6); // ZF=1
+        if (input_.has_bios_key()) {
+            set_ax(uc_, input_.peek_bios_key());
+            eflags &= ~(1u << 6); // ZF=0
+        } else {
+            eflags |= (1u << 6); // ZF=1
+        }
         reg_write32(uc_, UC_X86_REG_EFLAGS, eflags);
         return true;
     }
@@ -525,18 +551,54 @@ bool DosHle::handle_int2f() {
 
 bool DosHle::handle_int33() {
     const uint16_t ax = reg_read16(uc_, UC_X86_REG_EAX);
-    if (ax == 0x0000) { // Reset mouse -> installed, 2 buttons
-        set_ax(uc_, 0xFFFF);
-        set_bx(uc_, 0x0002);
-        return true;
+    const uint16_t cx = reg_read16(uc_, UC_X86_REG_ECX);
+    const uint16_t dx = reg_read16(uc_, UC_X86_REG_EDX);
+    switch (ax) {
+        case 0x0000: // Reset mouse
+        case 0x0021: // Software reset
+            input_.set_mouse_callback(0, 0, 0);
+            set_ax(uc_, 0xFFFF);
+            set_bx(uc_, 0x0002);
+            return true;
+        case 0x0001: // Show cursor
+        case 0x0002: // Hide cursor
+            return true;
+        case 0x0003: // Get mouse position & button status
+            set_bx(uc_, input_.mouse_buttons());
+            set_cx(uc_, static_cast<uint16_t>(input_.mouse_x()));
+            set_dx(uc_, static_cast<uint16_t>(input_.mouse_y()));
+            return true;
+        case 0x0004: // Set mouse cursor position
+            input_.set_mouse_pos(cx, dx);
+            return true;
+        case 0x0007: // Set horizontal min/max
+            input_.set_mouse_bounds(cx, dx, 0, video_.height() - 1);
+            return true;
+        case 0x0008: // Set vertical min/max
+            input_.set_mouse_bounds(0, video_.width() - 1, cx, dx);
+            return true;
+        case 0x000B: { // Read motion counters (mickeys)
+            int16_t mdx = 0, mdy = 0;
+            input_.consume_mickeys(mdx, mdy);
+            set_cx(uc_, static_cast<uint16_t>(mdx));
+            set_dx(uc_, static_cast<uint16_t>(mdy));
+            return true;
+        }
+        case 0x000C: { // Define interrupt subroutine parameters (CX=mask, ES:EDX=handler)
+            const uint16_t es = reg_read16(uc_, UC_X86_REG_ES);
+            const uint32_t edx = reg_read32(uc_, UC_X86_REG_EDX);
+            input_.set_mouse_callback(cx, es, edx);
+            std::printf("[MOUSE] Registered callback %04x:%08x (mask=0x%04x)\n", es, edx, cx);
+            return true;
+        }
+        case 0x0024: { // Get software version, mouse type, IRQ
+            set_bx(uc_, 0x0626); // Driver v6.26
+            set_cx(uc_, 0x0400); // CH=4 (PS/2), CL=0
+            return true;
+        }
+        default:
+            return true;
     }
-    if (ax == 0x0003) { // Get mouse position & buttons
-        set_bx(uc_, 0);
-        set_cx(uc_, 320);
-        set_dx(uc_, 200);
-        return true;
-    }
-    return true;
 }
 
 bool DosHle::handle_rm_int(uint8_t intno, DpmiRmcs& rmcs) {
@@ -545,13 +607,12 @@ bool DosHle::handle_rm_int(uint8_t intno, DpmiRmcs& rmcs) {
 
     if (intno == 0x10) {
         if (ah == 0x00) {
-            video_mode_ = static_cast<uint8_t>(ax & 0x7F);
-            std::printf("[RM VGA] Set video mode 0x%02x\n", video_mode_);
+            video_.set_vga_mode(static_cast<uint8_t>(ax & 0x7F));
             rmcs.flags &= ~1u;
             return true;
         }
         if (ah == 0x0F) {
-            rmcs.eax = (rmcs.eax & 0xFFFF0000u) | (80u << 8) | video_mode_;
+            rmcs.eax = (rmcs.eax & 0xFFFF0000u) | (80u << 8) | video_.vga_mode();
             rmcs.ebx &= 0xFFFF0000u;
             rmcs.flags &= ~1u;
             return true;
@@ -612,7 +673,17 @@ bool DosHle::handle_rm_int(uint8_t intno, DpmiRmcs& rmcs) {
         }
         if (ax == 0x4F02) { // VESA: Set VBE Mode (BX = mode)
             const uint16_t mode = static_cast<uint16_t>(rmcs.ebx & 0xFFFF);
-            std::printf("[RM VESA] 4F02h Set VBE Mode 0x%04x\n", mode);
+            video_.set_vesa_mode(mode);
+            rmcs.eax = (rmcs.eax & 0xFFFF0000u) | 0x004F;
+            rmcs.flags &= ~1u;
+            return true;
+        }
+        if (ax == 0x4F05) { // VESA: Bank switch
+            if (((rmcs.ebx >> 8) & 0xFF) == 0) {
+                video_.set_vesa_bank(static_cast<uint16_t>(rmcs.edx & 0xFFFF));
+            } else {
+                rmcs.edx = (rmcs.edx & 0xFFFF0000u) | video_.vesa_bank();
+            }
             rmcs.eax = (rmcs.eax & 0xFFFF0000u) | 0x004F;
             rmcs.flags &= ~1u;
             return true;
@@ -626,11 +697,18 @@ bool DosHle::handle_rm_int(uint8_t intno, DpmiRmcs& rmcs) {
     }
 
     if (intno == 0x33) {
-        if (ax == 0x0000) {
+        if (ax == 0x0000 || ax == 0x0021) {
             rmcs.eax = (rmcs.eax & 0xFFFF0000u) | 0xFFFF;
             rmcs.ebx = (rmcs.ebx & 0xFFFF0000u) | 0x0002;
-            rmcs.flags &= ~1u;
-            return true;
+        } else if (ax == 0x0003) {
+            rmcs.ebx = (rmcs.ebx & 0xFFFF0000u) | input_.mouse_buttons();
+            rmcs.ecx = (rmcs.ecx & 0xFFFF0000u) | static_cast<uint16_t>(input_.mouse_x());
+            rmcs.edx = (rmcs.edx & 0xFFFF0000u) | static_cast<uint16_t>(input_.mouse_y());
+        } else if (ax == 0x000B) {
+            int16_t mdx = 0, mdy = 0;
+            input_.consume_mickeys(mdx, mdy);
+            rmcs.ecx = (rmcs.ecx & 0xFFFF0000u) | static_cast<uint16_t>(mdx);
+            rmcs.edx = (rmcs.edx & 0xFFFF0000u) | static_cast<uint16_t>(mdy);
         }
         rmcs.flags &= ~1u;
         return true;

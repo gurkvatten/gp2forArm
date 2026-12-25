@@ -1,6 +1,8 @@
 #include "vm.hpp"
 #include "hle_common.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -26,6 +28,8 @@ Gp2Vm::Gp2Vm(VmConfig config) : config_(std::move(config)) {
 Gp2Vm::~Gp2Vm() {
     dos_.reset();
     dpmi_.reset();
+    input_.reset();
+    video_.reset();
     if (uc_) {
         uc_close(uc_);
         uc_ = nullptr;
@@ -61,9 +65,11 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     check_uc(uc_mem_map(uc_, kExtMemBase, kExtMemSize, UC_PROT_ALL), "map ext mem");
     check_uc(uc_mem_map(uc_, kLfbBase, kLfbSize, UC_PROT_ALL), "map VESA LFB");
 
+    video_ = std::make_unique<VideoSystem>(uc_, config_.headless);
+    input_ = std::make_unique<InputSystem>();
     dpmi_ = std::make_unique<DpmiHle>(uc_, kGdtAddr, kConvHeapBase, kConvHeapEnd,
                                       kExtHeapBase, kExtHeapEnd);
-    dos_ = std::make_unique<DosHle>(uc_, *dpmi_, config_.game_dir, kSelPsp);
+    dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_, config_.game_dir, kSelPsp);
     dpmi_->set_real_mode_int_handler([this](uint8_t intno, DpmiRmcs& rmcs) {
         return dos_->handle_rm_int(intno, rmcs);
     });
@@ -155,17 +161,20 @@ void Gp2Vm::load_image(const LeImage& image) {
              "hook UNMAPPED");
 }
 
-void Gp2Vm::inject_timer_irq() {
+void Gp2Vm::inject_irq(uint8_t intno) {
     const uint32_t eflags = reg_read32(uc_, UC_X86_REG_EFLAGS);
     if ((eflags & 0x200u) == 0) {
         return; // Interrupts disabled (CLI)
     }
-    const PmVector vec = dpmi_->get_pm_vector(0x08);
-    if (vec.offset == 0 || vec.offset == kInt08StubAddr) {
-        // Just bump BDA tick counter directly
+    const PmVector vec = dpmi_->get_pm_vector(intno);
+    if (intno == 0x08 && (vec.offset == 0 || vec.offset == kInt08StubAddr)) {
         mem_write32(uc_, 0x046C, mem_read32(uc_, 0x046C) + 1);
         return;
     }
+    if (vec.offset == 0 || vec.offset == kIretStubAddr) {
+        return;
+    }
+
     const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
     const uint32_t cs = reg_read32(uc_, UC_X86_REG_CS);
     uint32_t esp = reg_read32(uc_, UC_X86_REG_ESP);
@@ -180,28 +189,153 @@ void Gp2Vm::inject_timer_irq() {
     reg_write32(uc_, UC_X86_REG_EIP, vec.offset);
 }
 
-void Gp2Vm::run() {
-    std::printf("[VM] Starting execution at EIP=0x%08x ESP=0x%08x (max %llu insns)\n",
-                entry_eip_, initial_esp_, static_cast<unsigned long long>(config_.max_instructions));
+void Gp2Vm::dispatch_mouse_callback(const MouseEvent& ev) {
+    const MouseCallback& cb = input_->mouse_callback();
+    if (cb.offset == 0 || (ev.condition_mask & cb.mask) == 0) {
+        return;
+    }
 
-    constexpr uint64_t kSliceInsns = 250000;
+    // Save full CPU register state around far call into GP2's INT 33h callback
+    const uint32_t saved_eax = reg_read32(uc_, UC_X86_REG_EAX);
+    const uint32_t saved_ebx = reg_read32(uc_, UC_X86_REG_EBX);
+    const uint32_t saved_ecx = reg_read32(uc_, UC_X86_REG_ECX);
+    const uint32_t saved_edx = reg_read32(uc_, UC_X86_REG_EDX);
+    const uint32_t saved_esi = reg_read32(uc_, UC_X86_REG_ESI);
+    const uint32_t saved_edi = reg_read32(uc_, UC_X86_REG_EDI);
+    const uint32_t saved_ebp = reg_read32(uc_, UC_X86_REG_EBP);
+    const uint32_t saved_esp = reg_read32(uc_, UC_X86_REG_ESP);
+    const uint32_t saved_eip = reg_read32(uc_, UC_X86_REG_EIP);
+    const uint32_t saved_eflags = reg_read32(uc_, UC_X86_REG_EFLAGS);
+    const uint32_t saved_cs = reg_read32(uc_, UC_X86_REG_CS);
+    const uint32_t saved_ds = reg_read32(uc_, UC_X86_REG_DS);
+    const uint32_t saved_es = reg_read32(uc_, UC_X86_REG_ES);
+
+    // Push 32-bit far return frame (CS:EIP -> kMouseRetAddr) for RETF
+    uint32_t esp = saved_esp;
+    esp -= 4; mem_write32(uc_, esp, kSelCode32);
+    esp -= 4; mem_write32(uc_, esp, kMouseRetAddr);
+
+    reg_write32(uc_, UC_X86_REG_ESP, esp);
+    reg_write32(uc_, UC_X86_REG_CS, cb.selector);
+    reg_write32(uc_, UC_X86_REG_EAX, ev.condition_mask);
+    reg_write32(uc_, UC_X86_REG_EBX, ev.buttons);
+    reg_write32(uc_, UC_X86_REG_ECX, static_cast<uint16_t>(ev.x));
+    reg_write32(uc_, UC_X86_REG_EDX, static_cast<uint16_t>(ev.y));
+    reg_write32(uc_, UC_X86_REG_ESI, static_cast<uint16_t>(ev.total_mickey_x));
+    reg_write32(uc_, UC_X86_REG_EDI, static_cast<uint16_t>(ev.total_mickey_y));
+
+    uc_emu_start(uc_, cb.offset, kMouseRetAddr, 0, 20000);
+
+    reg_write32(uc_, UC_X86_REG_EAX, saved_eax);
+    reg_write32(uc_, UC_X86_REG_EBX, saved_ebx);
+    reg_write32(uc_, UC_X86_REG_ECX, saved_ecx);
+    reg_write32(uc_, UC_X86_REG_EDX, saved_edx);
+    reg_write32(uc_, UC_X86_REG_ESI, saved_esi);
+    reg_write32(uc_, UC_X86_REG_EDI, saved_edi);
+    reg_write32(uc_, UC_X86_REG_EBP, saved_ebp);
+    reg_write32(uc_, UC_X86_REG_ESP, saved_esp);
+    reg_write32(uc_, UC_X86_REG_EIP, saved_eip);
+    reg_write32(uc_, UC_X86_REG_EFLAGS, saved_eflags);
+    reg_write32(uc_, UC_X86_REG_CS, saved_cs);
+    reg_write32(uc_, UC_X86_REG_DS, saved_ds);
+    reg_write32(uc_, UC_X86_REG_ES, saved_es);
+}
+
+void Gp2Vm::run() {
+    std::printf("[VM] Starting execution at EIP=0x%08x ESP=0x%08x (%s)\n",
+                entry_eip_, initial_esp_,
+                config_.headless ? "headless" : "SDL2 interactive");
+
+    constexpr uint64_t kSliceInsns = 200000;
     uint64_t executed = 0;
     uc_err err = UC_ERR_OK;
 
-    while (executed < config_.max_instructions && !(dos_ && dos_->exited())) {
+    using clock = std::chrono::steady_clock;
+    auto last_frame = clock::now();
+    auto last_timer = clock::now();
+    auto next_mouse_btn_time = clock::now();
+
+    bool running = true;
+    stopped_unhandled_ = false;
+    while (running && !stopped_unhandled_ && !(dos_ && dos_->exited())) {
+        if (config_.max_instructions > 0 && executed >= config_.max_instructions) {
+            break;
+        }
         const uint32_t eip = reg_read32(uc_, UC_X86_REG_EIP);
-        const uint64_t batch = std::min(kSliceInsns, config_.max_instructions - executed);
+        uint64_t batch = kSliceInsns;
+        if (config_.max_instructions > 0) {
+            batch = std::min(batch, config_.max_instructions - executed);
+        }
         err = uc_emu_start(uc_, eip, 0, 0, batch);
         executed += batch;
-        if (err != UC_ERR_OK || (dos_ && dos_->exited())) {
+        if (err != UC_ERR_OK || stopped_unhandled_ || (dos_ && dos_->exited())) {
             break;
         }
-        // Check if execution was stopped early by an unhandled interrupt
-        const uint32_t after_eip = reg_read32(uc_, UC_X86_REG_EIP);
-        if (after_eip == eip) {
-            break;
+
+        // Deliver queued keyboard scancodes to GP2's real-mode INT 15h AH=4Fh keyboard
+        // intercept bitmask (Obj 2, installed via DPMI 0201h on vector 0x15).
+        if (input_->has_scancode()) {
+            const RmVector rm15 = dpmi_->get_rm_vector(0x15);
+            if (rm15.segment != 0) {
+                const uint32_t kbd_base = static_cast<uint32_t>(rm15.segment) << 4;
+                while (input_->has_scancode()) {
+                    const uint8_t code = input_->pop_scancode();
+                    const bool released = (code & 0x80u) != 0;
+                    const uint8_t sc = code & 0x7Fu;
+                    const uint32_t byte_addr = kbd_base + (sc >> 3);
+                    uint8_t mask = mem_read8(uc_, byte_addr);
+                    if (released) {
+                        mask &= static_cast<uint8_t>(~(1u << (sc & 7u)));
+                    } else {
+                        mask |= static_cast<uint8_t>(1u << (sc & 7u));
+                        // Latch key press for GP2's menu/dialog key reader
+                        if (mem_read8(uc_, kbd_base + 0x11) == 0xFF) {
+                            mem_write8(uc_, kbd_base + 0x12, 0xFF);
+                            mem_write8(uc_, kbd_base + 0x14, sc);
+                        }
+                    }
+                    mem_write8(uc_, byte_addr, mask);
+                }
+            } else {
+                inject_irq(0x09);
+            }
         }
-        inject_timer_irq();
+
+        if (config_.headless) {
+            // Deterministic fast timer ticks in headless mode
+            inject_irq(0x08);
+        } else {
+            const auto now = clock::now();
+            // Dispatch mouse events: space button changes by >= 50 ms so GP2 always
+            // sees button-down across multiple INT 08h ticks before button-up arrives.
+            if (input_->has_mouse_event() && now >= next_mouse_btn_time) {
+                MouseEvent ev = input_->pop_mouse_event();
+                dispatch_mouse_callback(ev);
+                if ((ev.condition_mask & 0x007Eu) != 0) {
+                    next_mouse_btn_time = now + std::chrono::milliseconds(50);
+                }
+            }
+            // Fire PIT timer IRQ (~60 Hz for smooth menu responsiveness)
+            if (now - last_timer >= std::chrono::milliseconds(16)) {
+                last_timer = now;
+                inject_irq(0x08);
+            }
+            // Present frame & poll SDL2 events at ~60 Hz
+            if (now - last_frame >= std::chrono::milliseconds(16)) {
+                last_frame = now;
+                if (!input_->poll_sdl_events(video_->width(), video_->height())) {
+                    running = false;
+                }
+                video_->present();
+            }
+        }
+    }
+
+    if (!config_.dump_frame_path.empty()) {
+        if (video_->save_ppm(config_.dump_frame_path.c_str())) {
+            std::printf("[VIDEO] Saved framebuffer snapshot to %s (%ux%u)\n",
+                        config_.dump_frame_path.c_str(), video_->width(), video_->height());
+        }
     }
 
     if (err != UC_ERR_OK) {
@@ -210,19 +344,11 @@ void Gp2Vm::run() {
         std::printf("[VM] Program exited normally (code %u, interrupts handled: %llu)\n",
                     dos_->exit_code(), static_cast<unsigned long long>(interrupt_count_));
     } else {
-        std::printf("[VM] Execution paused (interrupts handled: %llu)\n",
+        std::printf("[VM] Execution ended (insns=%llu, interrupts=%llu)\n",
+                    static_cast<unsigned long long>(executed),
                     static_cast<unsigned long long>(interrupt_count_));
     }
     dump_registers();
-
-    // Quick check if GP2 has drawn anything into VGA Mode 13h framebuffer (0xA0000)
-    std::vector<uint8_t> vga(320 * 200);
-    uc_mem_read(uc_, 0x000A0000, vga.data(), vga.size());
-    size_t non_zero = 0;
-    for (uint8_t px : vga) {
-        if (px != 0) non_zero++;
-    }
-    std::printf("[VGA] Non-zero pixels in 0xA0000 (320x200): %zu / %zu\n", non_zero, vga.size());
 }
 
 void Gp2Vm::dump_registers() const {
@@ -268,16 +394,27 @@ void Gp2Vm::on_interrupt(uc_engine* uc, uint32_t intno, void* user_data) {
         uint32_t edx = reg_read32(uc, UC_X86_REG_EDX);
         std::printf("[UNHANDLED INT 0x%02x] EIP=0x%08x EAX=0x%08x EBX=0x%08x ECX=0x%08x EDX=0x%08x\n",
                     intno, eip, eax, ebx, ecx, edx);
+        vm->stopped_unhandled_ = true;
         uc_emu_stop(uc);
     }
 }
 
 uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_data) {
     auto* vm = static_cast<Gp2Vm*>(user_data);
-    // VGA Input Status Register 1 (toggle vertical retrace bit 3 & display enable bit 0)
-    if (port == 0x03DA) {
-        vm->vga_retrace_toggle_ ^= 0x09;
-        return vm->vga_retrace_toggle_;
+    switch (port) {
+        case 0x0060: // Keyboard controller data port
+            return vm->input_->pop_scancode();
+        case 0x0064: // Keyboard controller status port (bit 0 = output buffer full)
+            return vm->input_->has_scancode() ? 0x01u : 0x00u;
+        case 0x0201: // PC Gameport / Joystick (bits 4-7 are active-low buttons: 0xF0 = released)
+            return 0xF0u;
+        case 0x03C9: // VGA DAC data read
+            return vm->video_->dac_read_data();
+        case 0x03DA: // VGA Input Status Register 1 (retrace + display enable)
+            vm->vga_retrace_toggle_ ^= 0x09;
+            return vm->vga_retrace_toggle_;
+        default:
+            break;
     }
     if (vm->config_.trace_io) {
         uint32_t eip = reg_read32(uc, UC_X86_REG_EIP);
@@ -288,6 +425,19 @@ uint32_t Gp2Vm::on_port_in(uc_engine* uc, uint32_t port, int size, void* user_da
 
 void Gp2Vm::on_port_out(uc_engine* uc, uint32_t port, int size, uint32_t value, void* user_data) {
     auto* vm = static_cast<Gp2Vm*>(user_data);
+    switch (port) {
+        case 0x03C7: // VGA DAC read index
+            vm->video_->dac_set_read_index(static_cast<uint8_t>(value & 0xFF));
+            return;
+        case 0x03C8: // VGA DAC write index
+            vm->video_->dac_set_write_index(static_cast<uint8_t>(value & 0xFF));
+            return;
+        case 0x03C9: // VGA DAC data write
+            vm->video_->dac_write_data(static_cast<uint8_t>(value & 0xFF));
+            return;
+        default:
+            break;
+    }
     if (vm->config_.trace_io) {
         uint32_t eip = reg_read32(uc, UC_X86_REG_EIP);
         std::printf("[IO OUT] EIP=0x%08x  port=0x%04x size=%d val=0x%x\n", eip, port, size, value);
