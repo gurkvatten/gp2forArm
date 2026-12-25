@@ -13,6 +13,8 @@ add_executable(gp2forArm
     src/main.cpp
     src/le_loader.cpp
     src/vm.cpp
+    src/dpmi_hle.cpp
+    src/dos_hle.cpp
 )
 
 target_include_directories(gp2forArm PRIVATE src)

@@ -25,15 +25,16 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Protected-mode GDT, PSP/environment setup, and 32 MB memory map
 - [x] Verified smoke test: `GP2.EXE` boots Watcom C/C++32 startup (`_cstart_`) on Apple Silicon and reaches its first DOS call (`INT 21h AX=3000h`)
 
-### Milestone 2 — DOS/4GW & DPMI High-Level Emulation 🚧 *(Next)*
-- [ ] `INT 21h` DOS services (version, PSP/env, file I/O mapped to game directory, memory, date/time)
-- [ ] `INT 31h` DPMI services (linear memory allocation, selector management, protected-mode interrupt vectors, real-mode interrupt simulation)
-- [ ] Basic hardware/BIOS stubs (`INT 10h`, `INT 33h`, timer/BDA) to trace startup past initialization
+### Milestone 2 — DOS/4GW & DPMI High-Level Emulation ✅
+- [x] `INT 21h` DOS services (version, DOS/4GW check, PSP/env, case-insensitive file I/O mapped to game directory, FindFirst/FindNext, date/time, stdin status)
+- [x] `INT 31h` DPMI services (linear memory allocation, conventional DOS memory pool, GDT selector management, protected-mode interrupt vectors, `AX=0300h` real-mode interrupt simulation)
+- [x] Hardware/BIOS stubs (`INT 10h` VGA & VESA VBE 2.0 `4F00h–4F05h`, `INT 11h`/`12h`/`16h`/`1Ah`/`2Fh`/`33h`, BDA, VGA retrace port `0x3DA`, and periodic `INT 08h` timer IRQ injection)
+- [x] Verified boot: `GP2.EXE` passes initialization, loads `f1system.dat`, `sound\sound.cfg`, `sound\hmidrv.386`, `sound/sample.cat`, `f1gstate.sav`, and `bitmaps\f1pcsvga.bin`, enters VESA 640×480×8 (`0x0101`), and renders pixels to video memory
 
-### Milestone 3 — First Video Frame & Interactive Menus 📋
-- [ ] SDL2 window + VGA/SVGA/VESA framebuffer presentation
-- [ ] VGA DAC palette ports (`0x3C8`/`0x3C9`) and vertical retrace status (`0x3DA`)
-- [ ] Keyboard, mouse (`INT 33h`), and PIT/timer (`INT 08h`) integration
+### Milestone 3 — First Video Frame & Interactive Menus 🚧 *(Next)*
+- [ ] SDL2 window + banked VESA 640×480×8 & VGA Mode 13h framebuffer presentation
+- [ ] VGA DAC palette ports (`0x3C8`/`0x3C9`) and `INT 10h AX=1012h` palette block updates
+- [ ] Keyboard, mouse (`INT 33h`), and real-time PIT/timer (`INT 08h`) integration
 
 ### Milestone 4 — Audio, Controllers & x86GP2 Features 📋
 - [ ] Audio subsystem (Sound Blaster / Miles/AIL HLE via SDL2 audio)
