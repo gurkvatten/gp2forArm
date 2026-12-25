@@ -28,13 +28,20 @@ struct MouseCallback {
     uint32_t offset = 0;
 };
 
+struct HostActions {
+    bool quit = false;
+    bool toggle_fullscreen = false;
+    bool cycle_aspect = false;
+    bool toggle_frame_blend = false;
+};
+
 class InputSystem {
 public:
     InputSystem();
     ~InputSystem();
 
-    // Polls SDL2 events; returns false if user requested quit.
-    bool poll_sdl_events(uint16_t screen_w, uint16_t screen_h);
+    // Polls SDL2 events; returns host actions (quit, fullscreen, aspect ratio, frame blend).
+    HostActions poll_sdl_events(uint16_t screen_w, uint16_t screen_h);
 
     // PC Gameport (port 0x0201) mapped from SDL2 GameController / wheel
     void gameport_trigger();

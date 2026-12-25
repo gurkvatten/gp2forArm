@@ -1,3 +1,4 @@
+#include "config.hpp"
 #include "le_loader.hpp"
 #include "vm.hpp"
 
@@ -9,12 +10,25 @@
 
 int main(int argc, char** argv) {
     try {
+        gp2::AppConfig app_cfg = gp2::load_app_config("gp2forArm.cfg");
+
         gp2::VmConfig cfg;
-        cfg.game_dir = "Grand-Prix-II_DOS_EN_v10b";
+        cfg.game_dir = app_cfg.game_dir;
+        cfg.window_width = app_cfg.window_width;
+        cfg.window_height = app_cfg.window_height;
+        cfg.fullscreen = app_cfg.fullscreen;
+        cfg.linear_filter = app_cfg.linear_filter;
+        cfg.aspect_mode = app_cfg.aspect_mode;
+        cfg.frame_blend = app_cfg.frame_blend;
+        cfg.audio_enabled = app_cfg.audio_enabled;
 
         for (int i = 1; i < argc; ++i) {
             if (std::strcmp(argv[i], "--headless") == 0) {
                 cfg.headless = true;
+            } else if (std::strcmp(argv[i], "--fullscreen") == 0) {
+                cfg.fullscreen = true;
+            } else if (std::strcmp(argv[i], "--no-audio") == 0) {
+                cfg.audio_enabled = false;
             } else if (std::strcmp(argv[i], "--trace-io") == 0) {
                 cfg.trace_io = true;
             } else if (std::strcmp(argv[i], "--max-insns") == 0 && i + 1 < argc) {
@@ -32,7 +46,8 @@ int main(int argc, char** argv) {
         }
         if (!std::filesystem::exists(exe_path)) {
             std::fprintf(stderr, "Error: Could not find GP2.EXE in '%s'\n", cfg.game_dir.c_str());
-            std::fprintf(stderr, "Usage: %s [path/to/gp2/dir] [--headless] [--max-insns N] [--dump-frame out.ppm]\n",
+            std::fprintf(stderr,
+                         "Usage: %s [path/to/gp2/dir] [--fullscreen] [--no-audio] [--headless] [--max-insns N]\n",
                          argv[0]);
             return 1;
         }

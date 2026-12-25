@@ -6,8 +6,16 @@
 
 namespace gp2 {
 
-VideoSystem::VideoSystem(uc_engine* uc, bool headless)
-    : uc_(uc), headless_(headless), vram_(kVramSize, 0) {
+VideoSystem::VideoSystem(uc_engine* uc, VideoConfig cfg)
+    : uc_(uc),
+      cfg_(cfg),
+      headless_(cfg.headless),
+      is_fullscreen_(cfg.fullscreen),
+      aspect_mode_(cfg.aspect_mode),
+      frame_blend_(cfg.frame_blend),
+      vram_(kVramSize, 0),
+      last_new_frame_time_(std::chrono::steady_clock::now()),
+      last_title_update_(std::chrono::steady_clock::now()) {
     // Initialize default grayscale palette so pixels are visible even before DAC writes
     for (int i = 0; i < 256; ++i) {
         uint8_t c6 = static_cast<uint8_t>(i >> 2);
@@ -21,6 +29,74 @@ VideoSystem::VideoSystem(uc_engine* uc, bool headless)
             headless_ = true;
         }
     }
+}
+
+void VideoSystem::toggle_fullscreen() {
+    if (!window_) return;
+    is_fullscreen_ = !is_fullscreen_;
+    SDL_SetWindowFullscreen(window_, is_fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+}
+
+void VideoSystem::cycle_aspect_mode() {
+    switch (aspect_mode_) {
+        case AspectMode::Native4x3: aspect_mode_ = AspectMode::Wide16x10; break;
+        case AspectMode::Wide16x10: aspect_mode_ = AspectMode::Wide16x9; break;
+        case AspectMode::Wide16x9:  aspect_mode_ = AspectMode::Fill; break;
+        case AspectMode::Fill:      aspect_mode_ = AspectMode::Native4x3; break;
+    }
+    update_window_title();
+}
+
+void VideoSystem::toggle_frame_blend() {
+    frame_blend_ = !frame_blend_;
+    update_window_title();
+}
+
+void VideoSystem::update_window_title() {
+    if (!window_) return;
+    const char* aspect_str = "4:3";
+    switch (aspect_mode_) {
+        case AspectMode::Native4x3: aspect_str = "4:3"; break;
+        case AspectMode::Wide16x10: aspect_str = "16:10"; break;
+        case AspectMode::Wide16x9:  aspect_str = "16:9"; break;
+        case AspectMode::Fill:      aspect_str = "Fill"; break;
+    }
+    char title[128];
+    std::snprintf(title, sizeof(title),
+                  "gp2forArm — Grand Prix 2 | %ux%u | %.1f FPS | %s%s",
+                  tex_w_ ? tex_w_ : width_, tex_h_ ? tex_h_ : height_,
+                  measured_fps_, aspect_str,
+                  frame_blend_ ? " | Blend ON" : "");
+    SDL_SetWindowTitle(window_, title);
+}
+
+SDL_Rect VideoSystem::compute_dest_rect() const {
+    int out_w = 0, out_h = 0;
+    SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
+    if (out_w <= 0 || out_h <= 0) {
+        return {0, 0, cfg_.window_width, cfg_.window_height};
+    }
+    if (aspect_mode_ == AspectMode::Fill) {
+        return {0, 0, out_w, out_h};
+    }
+    double target_aspect = 4.0 / 3.0;
+    if (aspect_mode_ == AspectMode::Wide16x10) target_aspect = 16.0 / 10.0;
+    else if (aspect_mode_ == AspectMode::Wide16x9) target_aspect = 16.0 / 9.0;
+
+    const double out_aspect = static_cast<double>(out_w) / static_cast<double>(out_h);
+    SDL_Rect dst{};
+    if (out_aspect > target_aspect) {
+        dst.h = out_h;
+        dst.w = static_cast<int>(out_h * target_aspect + 0.5);
+        dst.x = (out_w - dst.w) / 2;
+        dst.y = 0;
+    } else {
+        dst.w = out_w;
+        dst.h = static_cast<int>(out_w / target_aspect + 0.5);
+        dst.x = 0;
+        dst.y = (out_h - dst.h) / 2;
+    }
+    return dst;
 }
 
 VideoSystem::~VideoSystem() {
@@ -144,11 +220,15 @@ void VideoSystem::ensure_window_and_texture() {
     if (headless_) return;
 
     if (!window_) {
+        uint32_t win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+        if (is_fullscreen_) {
+            win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        }
         window_ = SDL_CreateWindow(
             "gp2forArm — Grand Prix 2",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            960, 720,
-            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+            cfg_.window_width, cfg_.window_height,
+            win_flags);
         if (!window_) {
             std::fprintf(stderr, "[SDL] SDL_CreateWindow failed: %s\n", SDL_GetError());
             headless_ = true;
@@ -158,7 +238,7 @@ void VideoSystem::ensure_window_and_texture() {
         if (!renderer_) {
             renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
         }
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, cfg_.linear_filter ? "1" : "0");
         SDL_ShowCursor(SDL_DISABLE);
     }
 
@@ -169,7 +249,6 @@ void VideoSystem::ensure_window_and_texture() {
             width_, height_);
         tex_w_ = width_;
         tex_h_ = height_;
-        SDL_RenderSetLogicalSize(renderer_, width_, height_);
     }
 }
 
@@ -188,24 +267,52 @@ void VideoSystem::publish_frame() {
 void VideoSystem::present() {
     if (headless_) return;
 
-    uint16_t w = 640, h = 480;
+    const auto now = std::chrono::steady_clock::now();
+    uint16_t w = tex_w_ ? tex_w_ : 640;
+    uint16_t h = tex_h_ ? tex_h_ : 480;
+    bool got_snapshot = false;
+
     {
         std::lock_guard<std::mutex> lock(frame_mtx_);
-        if (!front_dirty_) return;
-        w = front_w_;
-        h = front_h_;
-        const size_t num_pixels = static_cast<size_t>(w) * h;
-        argb_buf_.resize(num_pixels);
-        const uint8_t* src = front_vram_.data();
-        const uint32_t* pal = front_pal_.data();
-        uint32_t* dst = argb_buf_.data();
-        for (size_t i = 0; i < num_pixels; ++i) {
-            dst[i] = pal[src[i]];
+        if (front_dirty_) {
+            got_snapshot = true;
+            w = front_w_;
+            h = front_h_;
+            const size_t num_pixels = static_cast<size_t>(w) * h;
+
+            // Quick sparse hash to detect when GP2 actually produced a new rendered frame
+            uint64_t hash = (static_cast<uint64_t>(w) << 16) | h;
+            const uint8_t* src = front_vram_.data();
+            const size_t step = std::max<size_t>(num_pixels / 512, 1);
+            for (size_t i = 0; i < num_pixels; i += step) {
+                hash = (hash * 1315423911ULL) ^ src[i];
+            }
+
+            if (hash != last_frame_hash_ || argb_buf_.size() != num_pixels) {
+                if (argb_buf_.size() == num_pixels) {
+                    prev_argb_buf_ = argb_buf_;
+                }
+                last_frame_hash_ = hash;
+                last_new_frame_time_ = now;
+                frames_in_window_++;
+            }
+
+            argb_buf_.resize(num_pixels);
+            const uint32_t* pal = front_pal_.data();
+            uint32_t* dst = argb_buf_.data();
+            for (size_t i = 0; i < num_pixels; ++i) {
+                dst[i] = pal[src[i]];
+            }
+            if (prev_argb_buf_.size() != num_pixels) {
+                prev_argb_buf_ = argb_buf_;
+            }
+            front_dirty_ = false;
         }
-        front_dirty_ = false;
     }
 
-    // Ensure SDL window/texture matches snapshot dimensions
+    if (!got_snapshot && !frame_blend_) return;
+    if (argb_buf_.empty()) return;
+
     if (!window_) {
         ensure_window_and_texture();
     }
@@ -215,14 +322,49 @@ void VideoSystem::present() {
             renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
         tex_w_ = w;
         tex_h_ = h;
-        SDL_RenderSetLogicalSize(renderer_, w, h);
     }
     if (!texture_ || !renderer_) return;
 
-    SDL_UpdateTexture(texture_, nullptr, argb_buf_.data(), static_cast<int>(w * 4));
+    const uint32_t* upload_ptr = argb_buf_.data();
+    if (frame_blend_ && prev_argb_buf_.size() == argb_buf_.size()) {
+        // Blend smoothly over GP2's ~39 ms frame interval (25.6 FPS)
+        const int64_t age_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_new_frame_time_).count();
+        const uint32_t alpha = static_cast<uint32_t>(std::clamp<int64_t>(age_ms * 255 / 35, 64, 255));
+        if (alpha < 250) {
+            const uint32_t inv = 255 - alpha;
+            const size_t n = argb_buf_.size();
+            blend_argb_buf_.resize(n);
+            const uint32_t* p0 = prev_argb_buf_.data();
+            const uint32_t* p1 = argb_buf_.data();
+            uint32_t* out = blend_argb_buf_.data();
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t c0 = p0[i];
+                const uint32_t c1 = p1[i];
+                const uint32_t rb = (((c0 & 0x00FF00FFu) * inv + (c1 & 0x00FF00FFu) * alpha) >> 8) & 0x00FF00FFu;
+                const uint32_t g  = (((c0 & 0x0000FF00u) * inv + (c1 & 0x0000FF00u) * alpha) >> 8) & 0x0000FF00u;
+                out[i] = 0xFF000000u | rb | g;
+            }
+            upload_ptr = blend_argb_buf_.data();
+        }
+    }
+
+    SDL_UpdateTexture(texture_, nullptr, upload_ptr, static_cast<int>(w * 4));
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
-    SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
+    SDL_Rect dst = compute_dest_rect();
+    SDL_RenderCopy(renderer_, texture_, nullptr, &dst);
     SDL_RenderPresent(renderer_);
+
+    // Update FPS & mode in window title every 500 ms
+    const int64_t title_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_title_update_).count();
+    if (title_ms >= 500) {
+        measured_fps_ = static_cast<float>(frames_in_window_) * 1000.0f / static_cast<float>(title_ms);
+        frames_in_window_ = 0;
+        last_title_update_ = now;
+        update_window_title();
+    }
 }
 
 bool VideoSystem::save_ppm(const char* path) {

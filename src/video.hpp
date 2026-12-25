@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config.hpp"
+
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -9,13 +12,28 @@
 
 namespace gp2 {
 
+struct VideoConfig {
+    bool headless = false;
+    int window_width = 1280;
+    int window_height = 720;
+    bool fullscreen = false;
+    bool linear_filter = true;
+    AspectMode aspect_mode = AspectMode::Native4x3;
+    bool frame_blend = false;
+};
+
 class VideoSystem {
 public:
-    explicit VideoSystem(uc_engine* uc, bool headless = false);
+    explicit VideoSystem(uc_engine* uc, VideoConfig cfg = {});
     ~VideoSystem();
 
     VideoSystem(const VideoSystem&) = delete;
     VideoSystem& operator=(const VideoSystem&) = delete;
+
+    // Live display controls (called on macOS main thread)
+    void toggle_fullscreen();
+    void cycle_aspect_mode();
+    void toggle_frame_blend();
 
     // Mode management
     void set_vga_mode(uint8_t mode);
@@ -48,6 +66,8 @@ public:
 
 private:
     void ensure_window_and_texture();
+    void update_window_title();
+    SDL_Rect compute_dest_rect() const;
     static uint32_t rgb6_to_argb(uint8_t r6, uint8_t g6, uint8_t b6);
 
     static constexpr uint32_t kVgaWinAddr = 0x000A0000;
@@ -55,7 +75,11 @@ private:
     static constexpr uint32_t kVramSize   = 1024 * 1024; // 1 MB (16 banks of 64 KB)
 
     uc_engine* uc_ = nullptr;
+    VideoConfig cfg_{};
     bool headless_ = false;
+    bool is_fullscreen_ = false;
+    AspectMode aspect_mode_ = AspectMode::Native4x3;
+    bool frame_blend_ = false;
 
     uint8_t vga_mode_ = 0x03;
     uint16_t vesa_mode_ = 0x0003;
@@ -65,6 +89,15 @@ private:
 
     std::vector<uint8_t> vram_;
     std::vector<uint32_t> argb_buf_;
+    std::vector<uint32_t> prev_argb_buf_;
+    std::vector<uint32_t> blend_argb_buf_;
+
+    // Frame rate & temporal blending tracking (main thread)
+    std::chrono::steady_clock::time_point last_new_frame_time_;
+    std::chrono::steady_clock::time_point last_title_update_;
+    float measured_fps_ = 0.0f;
+    uint32_t frames_in_window_ = 0;
+    uint64_t last_frame_hash_ = 0;
 
     // Double-buffered snapshot shared with main SDL2 render thread
     mutable std::mutex frame_mtx_;

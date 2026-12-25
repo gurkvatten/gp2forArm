@@ -68,9 +68,17 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     check_uc(uc_mem_map(uc_, kExtMemBase, kExtMemSize, UC_PROT_ALL), "map ext mem");
     check_uc(uc_mem_map(uc_, kLfbBase, kLfbSize, UC_PROT_ALL), "map VESA LFB");
 
-    video_ = std::make_unique<VideoSystem>(uc_, config_.headless);
+    VideoConfig vcfg;
+    vcfg.headless = config_.headless;
+    vcfg.window_width = config_.window_width;
+    vcfg.window_height = config_.window_height;
+    vcfg.fullscreen = config_.fullscreen;
+    vcfg.linear_filter = config_.linear_filter;
+    vcfg.aspect_mode = config_.aspect_mode;
+    vcfg.frame_blend = config_.frame_blend;
+    video_ = std::make_unique<VideoSystem>(uc_, vcfg);
     input_ = std::make_unique<InputSystem>();
-    audio_ = std::make_unique<AudioSystem>(uc_, config_.headless);
+    audio_ = std::make_unique<AudioSystem>(uc_, config_.headless || !config_.audio_enabled);
     dpmi_ = std::make_unique<DpmiHle>(uc_, kGdtAddr, kConvHeapBase, kConvHeapEnd,
                                       kExtHeapBase, kExtHeapEnd);
     dos_ = std::make_unique<DosHle>(uc_, *dpmi_, *video_, *input_, config_.game_dir, kSelPsp);
@@ -358,10 +366,14 @@ void Gp2Vm::run() {
         // and Cocoa event polling on the main thread NEVER stall emulation or audio!
         std::thread cpu_thread(cpu_loop);
         while (running.load(std::memory_order_relaxed)) {
-            if (!input_->poll_sdl_events(video_->width(), video_->height())) {
+            HostActions act = input_->poll_sdl_events(video_->width(), video_->height());
+            if (act.quit) {
                 running.store(false, std::memory_order_relaxed);
                 break;
             }
+            if (act.toggle_fullscreen) video_->toggle_fullscreen();
+            if (act.cycle_aspect) video_->cycle_aspect_mode();
+            if (act.toggle_frame_blend) video_->toggle_frame_blend();
             video_->present();
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }

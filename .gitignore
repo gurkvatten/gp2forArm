@@ -13,6 +13,9 @@ Grand-Prix-II_DOS_EN_v10b/
 *.MID
 *.mid
 
+# Local user config (commit gp2forArm.cfg.example instead)
+gp2forArm.cfg
+
 # macOS
 .DS_Store
 .AppleDouble

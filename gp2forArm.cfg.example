@@ -1,0 +1,24 @@
+# gp2forArm configuration file
+# Copy this file to gp2forArm.cfg and adjust to your Grand Prix 2 installation.
+
+# Path to your legal Grand Prix 2 installation folder (containing GP2.EXE)
+gp2_dir = Grand-Prix-II_DOS_EN_v10b
+
+# Window dimensions (when fullscreen = false)
+window_width = 1280
+window_height = 720
+
+# Start in borderless desktop fullscreen (toggle anytime with Cmd+F or F11)
+fullscreen = false
+
+# Aspect ratio mode: 4:3, 16:10, 16:9, or fill (cycle anytime with F9)
+aspect_mode = 4:3
+
+# Texture scaling filter (false = crisp pixels, true = smooth linear)
+linear_filter = true
+
+# Temporal 60 Hz frame blending for smoother 25.6 FPS motion (toggle anytime with F8)
+frame_blend = false
+
+# Enable Sound Blaster Pro audio via SDL2
+audio_enabled = true

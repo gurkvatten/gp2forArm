@@ -159,18 +159,35 @@ uint8_t InputSystem::sdl_to_ascii(SDL_Keycode sym) {
     return 0;
 }
 
-bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
+HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
+    HostActions actions{};
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         std::lock_guard<std::mutex> lock(mtx_);
         switch (ev.type) {
             case SDL_QUIT:
-                return false;
+                actions.quit = true;
+                return actions;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
                 if (ev.type == SDL_KEYDOWN && (ev.key.keysym.mod & KMOD_GUI) &&
                     ev.key.keysym.sym == SDLK_q) {
-                    return false;
+                    actions.quit = true;
+                    return actions;
+                }
+                if (ev.type == SDL_KEYDOWN &&
+                    (ev.key.keysym.sym == SDLK_F11 ||
+                     ((ev.key.keysym.mod & KMOD_GUI) && ev.key.keysym.sym == SDLK_f))) {
+                    actions.toggle_fullscreen = true;
+                    break;
+                }
+                if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_F9) {
+                    actions.cycle_aspect = true;
+                    break;
+                }
+                if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_F8) {
+                    actions.toggle_frame_blend = true;
+                    break;
                 }
                 if (ev.type == SDL_KEYDOWN &&
                     (ev.key.keysym.sym == SDLK_F12 ||
@@ -271,7 +288,7 @@ bool InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                 break;
         }
     }
-    return true;
+    return actions;
 }
 
 bool InputSystem::has_scancode() const {

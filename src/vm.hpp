@@ -20,6 +20,13 @@ struct VmConfig {
     uint64_t max_instructions = 0; // 0 = run interactively until quit/exit
     bool headless = false;
     bool trace_io = false;
+    int window_width = 1280;
+    int window_height = 720;
+    bool fullscreen = false;
+    bool linear_filter = true;
+    AspectMode aspect_mode = AspectMode::Native4x3;
+    bool frame_blend = false;
+    bool audio_enabled = true;
     std::string dump_frame_path;   // Optional: save final frame as PPM
 };
 

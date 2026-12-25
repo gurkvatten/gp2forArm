@@ -43,10 +43,24 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] Phase-locked Sound Blaster Pro/16 DSP (`0x220–0x22F`) + 8-bit DMA Channel 1 + IRQ 7 (`INT 0x0F`) wired to SDL2 stereo audio (lag-free engine & race SFX)
 - [x] Native macOS GameController support via SDL2 mapped to PC Gameport (`0x0201`) with hotplug
 
-### Milestone 5 — x86GP2 Modernization & Polish 🚧 *(Next)*
-- [ ] Fullscreen toggle (`Cmd+F` / `F11`), integer/aspect scaling, and fixing any remaining 3D VGA/SVGA graphics glitches
-- [ ] Configuration file (`gp2forArm.cfg`) for GP2 path, video scaling, audio, and controller mappings
-- [ ] Engine hooks for unlocked frame rates (60 FPS), widescreen aspect ratio, and community mod compatibility
+### Milestone 5 — x86GP2 Modernization & Polish ✅
+- [x] Fullscreen toggle (`Cmd+F` / `F11`) and configurable pixel/linear scaling
+- [x] Configuration file (`gp2forArm.cfg`, see [gp2forArm.cfg.example](gp2forArm.cfg.example)) for GP2 path, window size, fullscreen, aspect mode, frame blending, scaling, and audio
+- [x] Widescreen display modes (`4:3`, `16:10`, `16:9`, `Fill`) with live `F9` toggle
+- [x] Optional 60 Hz temporal frame blending (`F8` live toggle) + live GP2 FPS & mode status in the window title
+
+---
+
+## Controls & Hotkeys
+
+| Shortcut | Action |
+| --- | --- |
+| Click window | Capture mouse for GP2 menus |
+| `Cmd+G` / `F12` | Release / toggle mouse capture |
+| `Cmd+F` / `F11` | Toggle borderless desktop fullscreen |
+| `F9` | Cycle aspect ratio (`4:3` → `16:10` → `16:9` → `Fill`) |
+| `F8` | Toggle 60 Hz temporal frame blending |
+| `Cmd+Q` | Quit `gp2forArm` |
 
 ---
 

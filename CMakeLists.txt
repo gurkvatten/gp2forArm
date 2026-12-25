@@ -11,6 +11,7 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
 add_executable(gp2forArm
     src/main.cpp
+    src/config.cpp
     src/le_loader.cpp
     src/vm.cpp
     src/dpmi_hle.cpp
