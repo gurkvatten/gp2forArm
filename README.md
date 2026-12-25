@@ -70,6 +70,17 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 
 ---
 
+## Download (Prebuilt Release)
+
+1. Download `gp2forArm-v*-macos-arm64.zip` from the [GitHub Releases](https://github.com/gurkvatten/gp2forArm/releases) page and unzip it.
+2. Since the `.app` is ad-hoc signed, clear the macOS Gatekeeper quarantine attribute once:
+   ```bash
+   xattr -cr gp2forArm.app
+   ```
+3. Double-click `gp2forArm.app` and select your Grand Prix 2 folder (containing `GP2.EXE`).
+
+---
+
 ## Building on macOS (Apple Silicon)
 
 ### Dependencies
