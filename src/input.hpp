@@ -43,6 +43,7 @@ struct HostActions {
     bool cycle_aspect = false;
     bool toggle_frame_blend = false;
     bool toggle_animated_cockpit = false;
+    bool cycle_upscaler = false;
 };
 
 class InputSystem {

@@ -104,6 +104,7 @@ void Gp2Vm::setup_memory_and_gdt(const LeImage& image) {
     vcfg.aspect_mode = config_.aspect_mode;
     vcfg.frame_blend = config_.frame_blend;
     vcfg.animated_cockpit = config_.animated_cockpit;
+    vcfg.upscaler = config_.upscaler;
     vcfg.game_dir = config_.game_dir;
     vcfg.mod_dir = config_.mod_dir;
     vcfg.vga_window_ptr = conv_ram_ + 0x000A0000;
@@ -528,6 +529,7 @@ void Gp2Vm::run() {
                 bool on = video_->toggle_animated_cockpit();
                 pending_cockpit_3d_.store(on ? 1 : 0, std::memory_order_relaxed);
             }
+            if (act.cycle_upscaler) video_->cycle_upscaler();
             const bool in_race = (dos_ && dos_->in_race());
             video_->present(input_->driving_telemetry(in_race));
             std::this_thread::sleep_for(std::chrono::milliseconds(4));

@@ -14,6 +14,7 @@ VideoSystem::VideoSystem(uc_engine* uc, VideoConfig cfg)
       aspect_mode_(cfg.aspect_mode),
       frame_blend_(cfg.frame_blend),
       animated_cockpit_(cfg.animated_cockpit),
+      upscaler_mode_(cfg.upscaler),
       vram_(kVramSize, 0),
       last_new_frame_time_(std::chrono::steady_clock::now()),
       last_present_time_(std::chrono::steady_clock::now()),
@@ -60,9 +61,25 @@ void VideoSystem::toggle_frame_blend() {
 
 bool VideoSystem::toggle_animated_cockpit() {
     animated_cockpit_ = !animated_cockpit_;
+    force_reupload_ = true;
     std::printf("[COCKPIT] Animated wheel & 3D front tyres: %s\n", animated_cockpit_ ? "ON" : "OFF");
     update_window_title();
     return animated_cockpit_;
+}
+
+UpscalerMode VideoSystem::cycle_upscaler() {
+    switch (upscaler_mode_) {
+        case UpscalerMode::Sharp:   upscaler_mode_ = UpscalerMode::Xbrz2x; break;
+        case UpscalerMode::Xbrz2x:  upscaler_mode_ = UpscalerMode::Cas2x; break;
+        case UpscalerMode::Cas2x:   upscaler_mode_ = UpscalerMode::Crt; break;
+        case UpscalerMode::Crt:     upscaler_mode_ = UpscalerMode::Linear; break;
+        case UpscalerMode::Linear:  upscaler_mode_ = UpscalerMode::Nearest; break;
+        case UpscalerMode::Nearest: upscaler_mode_ = UpscalerMode::Sharp; break;
+    }
+    force_reupload_ = true;
+    std::printf("[VIDEO] Upscaler mode: %s\n", FrameUpscaler::mode_name(upscaler_mode_));
+    update_window_title();
+    return upscaler_mode_;
 }
 
 void VideoSystem::update_window_title() {
@@ -74,10 +91,10 @@ void VideoSystem::update_window_title() {
         case AspectMode::Wide16x9:  aspect_str = "16:9"; break;
         case AspectMode::Fill:      aspect_str = "Fill"; break;
     }
-    char title[160];
+    char title[192];
     std::snprintf(title, sizeof(title),
-                  "gp2forArm — Grand Prix 2 | %ux%u | %.1f FPS | %s%s%s",
-                  tex_w_ ? tex_w_ : width_, tex_h_ ? tex_h_ : height_,
+                  "gp2forArm — Grand Prix 2 | %ux%u (%s) | %.1f FPS | %s%s%s",
+                  width_, height_, FrameUpscaler::mode_name(upscaler_mode_),
                   measured_fps_, aspect_str,
                   frame_blend_ ? " | Blend" : "",
                   (animated_cockpit_ && cockpit_.is_loaded()) ? " | Cockpit" : "");
@@ -290,8 +307,8 @@ void VideoSystem::present(const DrivingTelemetry& telem) {
     if (headless_) return;
 
     const auto now = std::chrono::steady_clock::now();
-    uint16_t w = tex_w_ ? tex_w_ : 640;
-    uint16_t h = tex_h_ ? tex_h_ : 480;
+    uint16_t w = front_w_ ? front_w_ : 640;
+    uint16_t h = front_h_ ? front_h_ : 480;
     bool got_snapshot = false;
 
     {
@@ -338,7 +355,9 @@ void VideoSystem::present(const DrivingTelemetry& telem) {
 
     const bool live_cockpit = animated_cockpit_ && cockpit_.is_loaded() &&
                               telem.in_race && w == 640 && h == 480;
-    if (!got_snapshot && !frame_blend_) {
+    const bool forced = force_reupload_;
+    force_reupload_ = false;
+    if (!got_snapshot && !frame_blend_ && !forced) {
         if (!live_cockpit) return;
         const auto since_present =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_present_time_).count();
@@ -349,14 +368,7 @@ void VideoSystem::present(const DrivingTelemetry& telem) {
     if (!window_) {
         ensure_window_and_texture();
     }
-    if (renderer_ && (!texture_ || tex_w_ != w || tex_h_ != h)) {
-        if (texture_) SDL_DestroyTexture(texture_);
-        texture_ = SDL_CreateTexture(
-            renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-        tex_w_ = w;
-        tex_h_ = h;
-    }
-    if (!texture_ || !renderer_) return;
+    if (!renderer_) return;
 
     const uint32_t* upload_ptr = argb_buf_.data();
     if (frame_blend_ && prev_argb_buf_.size() == argb_buf_.size()) {
@@ -390,8 +402,28 @@ void VideoSystem::present(const DrivingTelemetry& telem) {
         upload_ptr = composited_buf_.data();
     }
 
+    uint16_t out_w = w;
+    uint16_t out_h = h;
+    if (FrameUpscaler::uses_2x_buffer(upscaler_mode_)) {
+        FrameUpscaler::upscale_2x(upscaler_mode_, upload_ptr, w, h, upscaled_buf_, out_w, out_h);
+        upload_ptr = upscaled_buf_.data();
+    }
+
+    if (!texture_ || tex_w_ != out_w || tex_h_ != out_h) {
+        if (texture_) SDL_DestroyTexture(texture_);
+        texture_ = SDL_CreateTexture(
+            renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, out_w, out_h);
+        tex_w_ = out_w;
+        tex_h_ = out_h;
+    }
+    if (!texture_) return;
+
+    SDL_SetTextureScaleMode(
+        texture_,
+        (upscaler_mode_ == UpscalerMode::Nearest) ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
+
     last_present_time_ = now;
-    SDL_UpdateTexture(texture_, nullptr, upload_ptr, static_cast<int>(w * 4));
+    SDL_UpdateTexture(texture_, nullptr, upload_ptr, static_cast<int>(out_w * 4));
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     SDL_Rect dst = compute_dest_rect();

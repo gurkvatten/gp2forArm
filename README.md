@@ -66,6 +66,10 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 - [x] **Palette-independent auto-detection & live toggle:** Automatically activates only in SVGA 640×480 cockpit view across all teams/mods (stays off in menus and TV cameras), configurable via `animated_cockpit = true` in `gp2forArm.cfg` or toggled live with `F7`
 - [x] **DOS file-save & pause-menu fixes:** Added `INT 21h` `AH=41h` (Delete), `56h` (Rename), `6Ch` (Extended Open/Create) + write flushing so GP2 saves `F1GSTATE.SAV` reliably on `Main Menu → Exit`, and added debounce around `P`/`Esc` for stable pause menus
 
+### Milestone 9 — Retina HD Upscaling Suite (`F6`) ✅
+- [x] **6 live-switchable upscaler modes (`F6`):** `Sharp 2x` (Sharp-Bilinear 1280×960, 0.21 ms), `xBRZ 2x` (edge-directed 2× anti-aliasing for 3D polygons & text, 1.40 ms), `CAS 2x` (Contrast-Adaptive Sharpening, 1.76 ms), `CRT` (1996 SVGA scanlines + phosphor glow, 0.15 ms), `Linear`, and `Nearest`
+- [x] **Zero CPU-thread impact:** Runs entirely on the macOS render thread with per-mode `SDL_SetTextureScaleMode` and configurable default via `upscaler = sharp | xbrz | cas | crt | linear | nearest` in `gp2forArm.cfg` (or `--upscaler <mode>`)
+
 ---
 
 ## Controls & Hotkeys
@@ -77,7 +81,8 @@ Instead of emulating an entire legacy MS-DOS PC, `gp2forArm` runs the original 3
 | `Cmd+F` / `F11` | Toggle borderless desktop fullscreen |
 | `F9` | Cycle Hor+ aspect ratio (`4:3` → `16:10` → `16:9` → `Fill`) |
 | `F8` | Toggle 60 Hz temporal frame blending |
-| `F7` | Toggle x86GP2-style animated steering wheel |
+| `F7` | Toggle x86GP2-style animated steering wheel & 3D front tyres |
+| `F6` | Cycle Retina HD upscaler (`Sharp 2x` → `xBRZ 2x` → `CAS 2x` → `CRT` → `Linear` → `Nearest`) |
 | `Cmd+Q` | Quit `gp2forArm` |
 
 ---

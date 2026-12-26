@@ -2,6 +2,7 @@
 
 #include "cockpit.hpp"
 #include "config.hpp"
+#include "upscaler.hpp"
 
 #include <array>
 #include <chrono>
@@ -23,6 +24,7 @@ struct VideoConfig {
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
     bool animated_cockpit = true;
+    UpscalerMode upscaler = UpscalerMode::Sharp;
     std::filesystem::path game_dir;
     std::filesystem::path mod_dir;
     uint8_t* vga_window_ptr = nullptr; // Direct host pointer to 0xA0000 (64 KB) when mapped via uc_mem_map_ptr
@@ -41,6 +43,7 @@ public:
     AspectMode cycle_aspect_mode();
     void toggle_frame_blend();
     bool toggle_animated_cockpit();
+    UpscalerMode cycle_upscaler();
     AspectMode aspect_mode() const { return aspect_mode_; }
 
     // Mode management
@@ -89,6 +92,8 @@ private:
     AspectMode aspect_mode_ = AspectMode::Native4x3;
     bool frame_blend_ = false;
     bool animated_cockpit_ = true;
+    UpscalerMode upscaler_mode_ = UpscalerMode::Sharp;
+    bool force_reupload_ = false;
     CockpitOverlay cockpit_;
 
     uint8_t vga_mode_ = 0x03;
@@ -102,6 +107,7 @@ private:
     std::vector<uint32_t> prev_argb_buf_;
     std::vector<uint32_t> blend_argb_buf_;
     std::vector<uint32_t> composited_buf_;
+    std::vector<uint32_t> upscaled_buf_;
 
     // Frame rate & temporal blending tracking (main thread)
     std::chrono::steady_clock::time_point last_new_frame_time_;

@@ -24,7 +24,10 @@ linear_filter = true
 # Temporal 60 Hz frame blending for smoother 25.6 FPS motion (toggle anytime with F8)
 frame_blend = false
 
-# x86GP2-style animated cockpit (rotating MOMO wheel & visible turning front tyres; toggle with F7)
+# Retina HD upscaler: sharp (Sharp-Bilinear 2x), xbrz (edge-AA 2x), cas (sharpen 2x), crt, linear, nearest (cycle with F6)
+upscaler = sharp
+
+# x86GP2-style animated cockpit (rotating MOMO wheel & real 3D front tyres; toggle with F7)
 animated_cockpit = true
 
 # Keyboard driving profile: classic (A/Z/,/.), arrows (Up/Down/Left/Right), or wasd (W/S/A/D)

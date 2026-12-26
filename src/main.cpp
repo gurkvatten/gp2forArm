@@ -83,6 +83,7 @@ void save_user_game_dir(const std::filesystem::path& game_dir) {
         ofs << "aspect_mode = 4:3\n";
         ofs << "linear_filter = true\n";
         ofs << "frame_blend = false\n";
+        ofs << "upscaler = sharp\n";
         ofs << "animated_cockpit = true\n";
         ofs << "audio_enabled = true\n";
         std::printf("[CFG] Saved configuration to %s\n", cfg_path.c_str());
@@ -108,6 +109,7 @@ int main(int argc, char** argv) {
         cfg.aspect_mode = app_cfg.aspect_mode;
         cfg.frame_blend = app_cfg.frame_blend;
         cfg.animated_cockpit = app_cfg.animated_cockpit;
+        cfg.upscaler = app_cfg.upscaler;
         cfg.controls = app_cfg.controls;
         cfg.steering_deadzone = app_cfg.steering_deadzone;
         cfg.steering_sensitivity = app_cfg.steering_sensitivity;
@@ -122,6 +124,14 @@ int main(int argc, char** argv) {
                 cfg.audio_enabled = false;
             } else if (std::strcmp(argv[i], "--no-animated-cockpit") == 0) {
                 cfg.animated_cockpit = false;
+            } else if (std::strcmp(argv[i], "--upscaler") == 0 && i + 1 < argc) {
+                const char* up = argv[++i];
+                if (std::strcmp(up, "xbrz") == 0) cfg.upscaler = gp2::UpscalerMode::Xbrz2x;
+                else if (std::strcmp(up, "cas") == 0) cfg.upscaler = gp2::UpscalerMode::Cas2x;
+                else if (std::strcmp(up, "crt") == 0) cfg.upscaler = gp2::UpscalerMode::Crt;
+                else if (std::strcmp(up, "linear") == 0) cfg.upscaler = gp2::UpscalerMode::Linear;
+                else if (std::strcmp(up, "nearest") == 0) cfg.upscaler = gp2::UpscalerMode::Nearest;
+                else cfg.upscaler = gp2::UpscalerMode::Sharp;
             } else if (std::strcmp(argv[i], "--trace-io") == 0) {
                 cfg.trace_io = true;
             } else if (std::strcmp(argv[i], "--mod-dir") == 0 && i + 1 < argc) {

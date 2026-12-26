@@ -19,6 +19,15 @@ enum class ControlProfile {
     Wasd,    // WASD (W=gas, S=brake, A/D=steer, Space=shift up, LShift=shift down)
 };
 
+enum class UpscalerMode {
+    Sharp,   // Sharp-Bilinear 2x (1280x960 crisp integer pre-scale + linear Retina fit)
+    Xbrz2x,  // Edge-directed 2x anti-aliasing upscaler (smooths jagged 3D polygon edges)
+    Cas2x,   // Contrast-Adaptive Sharpening 2x
+    Crt,     // Retro 1996 SVGA CRT monitor scanlines + phosphor glow
+    Linear,  // Standard 1x bilinear scaling
+    Nearest, // Raw 1x nearest-neighbor pixels
+};
+
 struct AppConfig {
     std::filesystem::path game_dir = "Grand-Prix-II_DOS_EN_v10b";
     std::filesystem::path mod_dir; // Optional non-destructive mod overlay directory
@@ -29,7 +38,8 @@ struct AppConfig {
     bool audio_enabled = true;
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;   // Optional 60 Hz temporal blending for smoother 25.6 FPS motion
-    bool animated_cockpit = true; // x86GP2-style rotating MOMO wheel & turning front tyres (F7)
+    bool animated_cockpit = true; // x86GP2-style rotating MOMO wheel & 3D front tyres (F7)
+    UpscalerMode upscaler = UpscalerMode::Sharp; // Retina HD upscaler (cycle with F6)
     ControlProfile controls = ControlProfile::Classic;
     float steering_deadzone = 0.08f;   // 0.0 .. 0.5
     float steering_sensitivity = 1.0f; // 0.3 .. 2.5

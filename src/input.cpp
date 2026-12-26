@@ -256,6 +256,10 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                     actions.toggle_animated_cockpit = true;
                     break;
                 }
+                if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_F6) {
+                    actions.cycle_upscaler = true;
+                    break;
+                }
                 if (ev.type == SDL_KEYDOWN &&
                     (ev.key.keysym.sym == SDLK_F12 ||
                      ((ev.key.keysym.mod & KMOD_GUI) && ev.key.keysym.sym == SDLK_g))) {

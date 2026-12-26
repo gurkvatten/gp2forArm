@@ -76,6 +76,14 @@ AppConfig load_app_config(const std::filesystem::path& cfg_path) {
             cfg.frame_blend = parse_bool(val);
         } else if (key == "animated_cockpit") {
             cfg.animated_cockpit = parse_bool(val);
+        } else if (key == "upscaler") {
+            const std::string v = to_lower(val);
+            if (v == "xbrz" || v == "xbrz2x") cfg.upscaler = UpscalerMode::Xbrz2x;
+            else if (v == "cas" || v == "cas2x") cfg.upscaler = UpscalerMode::Cas2x;
+            else if (v == "crt") cfg.upscaler = UpscalerMode::Crt;
+            else if (v == "linear") cfg.upscaler = UpscalerMode::Linear;
+            else if (v == "nearest") cfg.upscaler = UpscalerMode::Nearest;
+            else cfg.upscaler = UpscalerMode::Sharp;
         } else if (key == "controls") {
             const std::string v = to_lower(val);
             if (v == "arrows") cfg.controls = ControlProfile::Arrows;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(gp2forArm VERSION 0.8.0 LANGUAGES CXX)
+project(gp2forArm VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,7 @@ add_library(gp2_core STATIC
     src/dos_hle.cpp
     src/video.cpp
     src/cockpit.cpp
+    src/upscaler.cpp
     src/input.cpp
     src/audio.cpp
 )

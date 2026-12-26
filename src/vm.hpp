@@ -30,6 +30,7 @@ struct VmConfig {
     AspectMode aspect_mode = AspectMode::Native4x3;
     bool frame_blend = false;
     bool animated_cockpit = true;
+    UpscalerMode upscaler = UpscalerMode::Sharp;
     ControlProfile controls = ControlProfile::Classic;
     float steering_deadzone = 0.08f;
     float steering_sensitivity = 1.0f;
