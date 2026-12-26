@@ -51,8 +51,8 @@ public:
     explicit InputSystem(InputConfig cfg = {});
     ~InputSystem();
 
-    // Polls SDL2 events; returns host actions (quit, fullscreen, aspect ratio, frame blend).
-    HostActions poll_sdl_events(uint16_t screen_w, uint16_t screen_h);
+    // Polls SDL2 events; returns host actions (quit, fullscreen, aspect ratio, frame blend, cockpit, upscaler).
+    HostActions poll_sdl_events(uint16_t screen_w, uint16_t screen_h, bool in_race = false);
 
     // PC Gameport (port 0x0201) mapped from SDL2 GameController / wheel
     void gameport_trigger();
@@ -88,6 +88,9 @@ public:
 private:
     uint8_t sdl_to_xt_scancode(SDL_Scancode sc) const;
     static uint8_t sdl_to_ascii(SDL_Keycode sym);
+    void push_xt_key_locked(uint8_t xt, bool down, uint8_t ascii = 0);
+    void push_mouse_delta_locked(int dx, int dy, uint16_t screen_w, uint16_t screen_h);
+    void push_mouse_button_locked(uint16_t mask, uint16_t cond, bool down);
 
     InputConfig cfg_{};
     mutable std::mutex mtx_;
@@ -114,11 +117,21 @@ private:
     uint32_t gp_axis_countdown_[4]{0, 0, 0, 0};
     uint8_t gp_buttons_ = 0; // Active-high internal; inverted to active-low on port 0x201
 
-    // Live keyboard driving states (post-profile mapping) for animated cockpit
+    // Live keyboard / handheld driving states (post-profile mapping) for animated cockpit
     bool steer_left_held_ = false;
     bool steer_right_held_ = false;
     bool throttle_held_ = false;
     bool brake_held_ = false;
+
+    // Handheld D-pad / shoulder-button state (e.g. RG Rotate with no analog sticks)
+    bool dpad_up_held_ = false;
+    bool dpad_down_held_ = false;
+    bool dpad_left_held_ = false;
+    bool dpad_right_held_ = false;
+    bool select_held_ = false;
+    bool trigger_r_held_ = false;
+    bool trigger_l_held_ = false;
+    uint32_t last_dpad_mouse_ms_ = 0;
 };
 
 } // namespace gp2

@@ -514,7 +514,8 @@ void Gp2Vm::run() {
     } else {
         std::thread cpu_thread(cpu_loop);
         while (running.load(std::memory_order_relaxed)) {
-            HostActions act = input_->poll_sdl_events(video_->width(), video_->height());
+            const bool in_race = (dos_ && dos_->in_race());
+            HostActions act = input_->poll_sdl_events(video_->width(), video_->height(), in_race);
             if (act.quit) {
                 running.store(false, std::memory_order_relaxed);
                 break;
@@ -530,7 +531,6 @@ void Gp2Vm::run() {
                 pending_cockpit_3d_.store(on ? 1 : 0, std::memory_order_relaxed);
             }
             if (act.cycle_upscaler) video_->cycle_upscaler();
-            const bool in_race = (dos_ && dos_->in_race());
             video_->present(input_->driving_telemetry(in_race));
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }

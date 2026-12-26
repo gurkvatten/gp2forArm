@@ -2,6 +2,10 @@
 #include "le_loader.hpp"
 #include "vm.hpp"
 
+#ifdef __ANDROID__
+#include <SDL.h>
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,13 +26,30 @@ std::filesystem::path find_gp2_exe(const std::filesystem::path& dir) {
 }
 
 std::filesystem::path user_config_path() {
+#ifdef __ANDROID__
+    const char* ext = SDL_AndroidGetExternalStoragePath();
+    if (ext && ext[0] != '\0') {
+        return std::filesystem::path(ext) / "gp2forArm.cfg";
+    }
+    return "/sdcard/gp2forArm/gp2forArm.cfg";
+#else
     const char* home = std::getenv("HOME");
     if (!home) return "gp2forArm.cfg";
     return std::filesystem::path(home) / "Library" / "Application Support" / "gp2forArm" / "gp2forArm.cfg";
+#endif
 }
 
 std::filesystem::path find_existing_config(const char* argv0) {
     std::error_code ec;
+#ifdef __ANDROID__
+    auto app_cfg = user_config_path();
+    if (std::filesystem::exists(app_cfg, ec)) return app_cfg;
+    if (std::filesystem::exists("/sdcard/gp2forArm/gp2forArm.cfg", ec)) {
+        return "/sdcard/gp2forArm/gp2forArm.cfg";
+    }
+    (void)argv0;
+    return {};
+#else
     if (std::filesystem::exists("gp2forArm.cfg", ec)) {
         return "gp2forArm.cfg";
     }
@@ -46,6 +67,7 @@ std::filesystem::path find_existing_config(const char* argv0) {
         return app_support;
     }
     return {};
+#endif
 }
 
 std::filesystem::path prompt_macos_folder_picker() {
@@ -151,6 +173,39 @@ int main(int argc, char** argv) {
         }
 
         std::filesystem::path exe_path = find_gp2_exe(cfg.game_dir);
+#ifdef __ANDROID__
+        cfg.fullscreen = true;
+        if (exe_path.empty()) {
+            const char* ext = SDL_AndroidGetExternalStoragePath();
+            std::filesystem::path ext_dir = (ext && ext[0] != '\0') ? std::filesystem::path(ext) : std::filesystem::path("/sdcard/gp2forArm");
+            const std::filesystem::path candidates[] = {
+                ext_dir / "gp2",
+                ext_dir,
+                "/sdcard/gp2forArm/gp2",
+                "/sdcard/gp2forArm",
+                "/sdcard/GP2",
+            };
+            for (const auto& cand : candidates) {
+                auto found = find_gp2_exe(cand);
+                if (!found.empty()) {
+                    cfg.game_dir = cand;
+                    exe_path = found;
+                    break;
+                }
+            }
+            if (exe_path.empty()) {
+                std::error_code ec;
+                std::filesystem::path target_dir = ext_dir / "gp2";
+                std::filesystem::create_directories(target_dir, ec);
+                save_user_game_dir(target_dir);
+                std::string msg = "Copy your legal Grand Prix 2 files (GP2.EXE, BITMAPS, CIRCUITS, GAMEJAMS, SOUND) into:\n\n" +
+                                  target_dir.string() + "\n\nThen relaunch gp2forArm.";
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "gp2forArm — Grand Prix 2 Files Needed",
+                                         msg.c_str(), nullptr);
+                return 1;
+            }
+        }
+#else
         if (exe_path.empty() && !cfg.headless) {
             std::filesystem::path picked = prompt_macos_folder_picker();
             if (!picked.empty()) {
@@ -161,6 +216,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+#endif
 
         if (exe_path.empty()) {
             std::fprintf(stderr, "Error: Could not find GP2.EXE in '%s'\n", cfg.game_dir.c_str());

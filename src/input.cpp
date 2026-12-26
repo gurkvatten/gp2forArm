@@ -222,7 +222,59 @@ uint8_t InputSystem::sdl_to_ascii(SDL_Keycode sym) {
     return 0;
 }
 
-HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
+void InputSystem::push_xt_key_locked(uint8_t xt, bool down, uint8_t ascii) {
+    if (xt == 0) return;
+    if (xt == 0x33) steer_left_held_ = down;
+    else if (xt == 0x34) steer_right_held_ = down;
+    else if (xt == 0x1E) throttle_held_ = down;
+    else if (xt == 0x2C) brake_held_ = down;
+
+    uint8_t code = down ? xt : static_cast<uint8_t>(xt | 0x80);
+    scancode_queue_.push_back(code);
+    last_scancode_ = code;
+    if (down) {
+        bios_key_queue_.push_back(static_cast<uint16_t>((xt << 8) | ascii));
+    }
+}
+
+void InputSystem::push_mouse_delta_locked(int dx, int dy, uint16_t screen_w, uint16_t screen_h) {
+    mickey_dx_ += dx;
+    mickey_dy_ += dy;
+    total_mickey_x_ += dx;
+    total_mickey_y_ += dy;
+    mouse_x_ = std::clamp(mouse_x_ + dx, mouse_min_x_, std::min(mouse_max_x_, static_cast<int>(screen_w) - 1));
+    mouse_y_ = std::clamp(mouse_y_ + dy, mouse_min_y_, std::min(mouse_max_y_, static_cast<int>(screen_h) - 1));
+    MouseEvent mov{
+        0x0001u,
+        mouse_buttons_,
+        static_cast<int16_t>(mouse_x_),
+        static_cast<int16_t>(mouse_y_),
+        static_cast<int16_t>(total_mickey_x_),
+        static_cast<int16_t>(total_mickey_y_),
+    };
+    if (!mouse_event_queue_.empty() && mouse_event_queue_.back().condition_mask == 0x0001u) {
+        mouse_event_queue_.back() = mov;
+    } else {
+        mouse_event_queue_.push_back(mov);
+    }
+}
+
+void InputSystem::push_mouse_button_locked(uint16_t mask, uint16_t cond, bool down) {
+    if (down) mouse_buttons_ |= mask;
+    else mouse_buttons_ &= ~mask;
+    if (cond != 0) {
+        mouse_event_queue_.push_back({
+            cond,
+            mouse_buttons_,
+            static_cast<int16_t>(mouse_x_),
+            static_cast<int16_t>(mouse_y_),
+            static_cast<int16_t>(total_mickey_x_),
+            static_cast<int16_t>(total_mickey_y_),
+        });
+    }
+}
+
+HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h, bool in_race) {
     HostActions actions{};
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -269,18 +321,93 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                 uint8_t xt = sdl_to_xt_scancode(ev.key.keysym.scancode);
                 if (xt != 0) {
                     const bool down = (ev.type == SDL_KEYDOWN);
-                    if (xt == 0x33) steer_left_held_ = down;
-                    else if (xt == 0x34) steer_right_held_ = down;
-                    else if (xt == 0x1E) throttle_held_ = down;
-                    else if (xt == 0x2C) brake_held_ = down;
+                    uint8_t ascii = down ? sdl_to_ascii(ev.key.keysym.sym) : 0;
+                    push_xt_key_locked(xt, down, ascii);
+                }
+                break;
+            }
+            case SDL_CONTROLLERBUTTONDOWN:
+            case SDL_CONTROLLERBUTTONUP: {
+                const bool down = (ev.type == SDL_CONTROLLERBUTTONDOWN);
+                const auto btn = static_cast<SDL_GameControllerButton>(ev.cbutton.button);
 
-                    uint8_t code = down ? xt : static_cast<uint8_t>(xt | 0x80);
-                    scancode_queue_.push_back(code);
-                    last_scancode_ = code;
-                    if (down) {
-                        uint8_t ascii = sdl_to_ascii(ev.key.keysym.sym);
-                        bios_key_queue_.push_back(static_cast<uint16_t>((xt << 8) | ascii));
+                if (btn == SDL_CONTROLLER_BUTTON_BACK) {
+                    select_held_ = down;
+                    break;
+                }
+
+                // Handheld hotkey combos while holding Select / Back
+                if (select_held_ && down) {
+                    if (btn == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) { actions.cycle_upscaler = true; break; }
+                    if (btn == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)  { actions.cycle_aspect = true; break; }
+                    if (btn == SDL_CONTROLLER_BUTTON_Y)             { actions.toggle_animated_cockpit = true; break; }
+                    if (btn == SDL_CONTROLLER_BUTTON_X)             { actions.toggle_frame_blend = true; break; }
+                    if (btn == SDL_CONTROLLER_BUTTON_START)         { push_xt_key_locked(0x01, true, 0x1B); break; }
+                }
+
+                // Track D-pad state for both racing (steering) and menus (virtual mouse cursor)
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_UP)    dpad_up_held_ = down;
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_DOWN)  dpad_down_held_ = down;
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_LEFT)  dpad_left_held_ = down;
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) dpad_right_held_ = down;
+
+                if (in_race) {
+                    // RG Rotate / D-pad-only racing controls:
+                    // D-pad Left/Right = steer, R1 = throttle, L1 = brake, A = shift up, Start = pause
+                    if (btn == SDL_CONTROLLER_BUTTON_DPAD_LEFT)       push_xt_key_locked(0x33, down);
+                    else if (btn == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) push_xt_key_locked(0x34, down);
+                    else if (btn == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) push_xt_key_locked(0x1E, down);
+                    else if (btn == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)  push_xt_key_locked(0x2C, down);
+                    else if (btn == SDL_CONTROLLER_BUTTON_A)          push_xt_key_locked(0x39, down, ' ');
+                    else if (btn == SDL_CONTROLLER_BUTTON_B)          push_xt_key_locked(0x01, down, 0x1B);
+                    else if (btn == SDL_CONTROLLER_BUTTON_X)          push_xt_key_locked(0x2F, down, 'v'); // Camera view
+                    else if (btn == SDL_CONTROLLER_BUTTON_START)      push_xt_key_locked(0x19, down, 'p'); // Pause
+                } else {
+                    // Menu navigation: A = Left Click, B = Right Click, Start = Enter
+                    if (btn == SDL_CONTROLLER_BUTTON_A) {
+                        push_mouse_button_locked(1u, down ? 0x0002u : 0x0004u, down);
+                    } else if (btn == SDL_CONTROLLER_BUTTON_B) {
+                        push_mouse_button_locked(2u, down ? 0x0008u : 0x0010u, down);
+                    } else if (btn == SDL_CONTROLLER_BUTTON_START) {
+                        push_xt_key_locked(0x1C, down, 0x0D);
                     }
+                }
+                break;
+            }
+            case SDL_CONTROLLERAXISMOTION: {
+                // Also allow analog R2/L2 triggers to act as digital throttle/brake in race
+                if (in_race) {
+                    if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+                        const bool pressed = (ev.caxis.value > 8000);
+                        if (pressed != trigger_r_held_) {
+                            trigger_r_held_ = pressed;
+                            push_xt_key_locked(0x1E, pressed);
+                        }
+                    } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
+                        const bool pressed = (ev.caxis.value > 8000);
+                        if (pressed != trigger_l_held_) {
+                            trigger_l_held_ = pressed;
+                            push_xt_key_locked(0x2C, pressed);
+                        }
+                    }
+                }
+                break;
+            }
+            case SDL_FINGERMOTION:
+            case SDL_FINGERDOWN:
+            case SDL_FINGERUP: {
+                // Direct touchscreen support on Android (menus & pause dialogs)
+                const int tx = std::clamp(static_cast<int>(ev.tfinger.x * screen_w), 0, static_cast<int>(screen_w) - 1);
+                const int ty = std::clamp(static_cast<int>(ev.tfinger.y * screen_h), 0, static_cast<int>(screen_h) - 1);
+                const int dx = tx - mouse_x_;
+                const int dy = ty - mouse_y_;
+                if (dx != 0 || dy != 0) {
+                    push_mouse_delta_locked(dx, dy, screen_w, screen_h);
+                }
+                if (ev.type == SDL_FINGERDOWN) {
+                    push_mouse_button_locked(1u, 0x0002u, true);
+                } else if (ev.type == SDL_FINGERUP) {
+                    push_mouse_button_locked(1u, 0x0004u, false);
                 }
                 break;
             }
@@ -310,9 +437,11 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
             }
             case SDL_MOUSEBUTTONDOWN:
             case SDL_MOUSEBUTTONUP: {
+#ifndef __ANDROID__
                 if (ev.type == SDL_MOUSEBUTTONDOWN && !SDL_GetRelativeMouseMode()) {
                     SDL_SetRelativeMouseMode(SDL_TRUE);
                 }
+#endif
                 uint16_t mask = 0;
                 uint16_t cond = 0;
                 const bool down = (ev.type == SDL_MOUSEBUTTONDOWN);
@@ -326,18 +455,7 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                     mask = 4u;
                     cond = down ? 0x0020u : 0x0040u;
                 }
-                if (down) mouse_buttons_ |= mask;
-                else mouse_buttons_ &= ~mask;
-                if (cond != 0) {
-                    mouse_event_queue_.push_back({
-                        cond,
-                        mouse_buttons_,
-                        static_cast<int16_t>(mouse_x_),
-                        static_cast<int16_t>(mouse_y_),
-                        static_cast<int16_t>(total_mickey_x_),
-                        static_cast<int16_t>(total_mickey_y_),
-                    });
-                }
+                push_mouse_button_locked(mask, cond, down);
                 break;
             }
             case SDL_CONTROLLERDEVICEADDED: {
@@ -365,6 +483,19 @@ HostActions InputSystem::poll_sdl_events(uint16_t screen_w, uint16_t screen_h) {
                 break;
         }
     }
+
+    // Smooth 60 Hz D-pad virtual mouse cursor when navigating GP2 menus on handhelds (RG Rotate)
+    if (!in_race && (dpad_up_held_ || dpad_down_held_ || dpad_left_held_ || dpad_right_held_)) {
+        const uint32_t now_ms = SDL_GetTicks();
+        if (now_ms - last_dpad_mouse_ms_ >= 16) {
+            last_dpad_mouse_ms_ = now_ms;
+            std::lock_guard<std::mutex> lock(mtx_);
+            const int dx = (dpad_right_held_ ? 6 : 0) - (dpad_left_held_ ? 6 : 0);
+            const int dy = (dpad_down_held_ ? 6 : 0) - (dpad_up_held_ ? 6 : 0);
+            push_mouse_delta_locked(dx, dy, screen_w, screen_h);
+        }
+    }
+
     return actions;
 }
 

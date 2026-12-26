@@ -24,6 +24,11 @@ gp2forArm.cfg
 # Build artifacts
 build/
 cmake-build-*/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
 *.o
 *.a
 *.dylib
